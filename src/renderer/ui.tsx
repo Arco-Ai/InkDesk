@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Beat, Block, Project, Scene, Strength, Turn } from '../shared/types.js';
-import type { PipelinePayload, ScenePayload, SettingsPayload, TreeChapter } from './api.js';
+import type { Beat, Block, Project, ProjectCard, Scene, Strength, Turn } from '../shared/types.js';
+import type { PipelinePayload, ScenePayload, TreeChapter } from './api.js';
+import type { LoreEntry } from '../shared/lore.js';
+import { LorePanel } from './lore.js';
+import type { MemoryPayload } from './api.js';
+import { MemoryPanel } from './memory.js';
+import { ModsPanel, type ModsPanelProps } from './mods.js';
 
 export const STRENGTH_LABEL: Record<Strength, string> = {
   strict: '严格',
@@ -21,14 +26,45 @@ export function TopBar(props: {
   view: 'bubble' | 'prose';
   onView: (v: 'bubble' | 'prose') => void;
   budget: PipelinePayload | null;
-  onExport: (fmt: 'md' | 'txt') => void;
+  onExport: () => void;
   onSettings: () => void;
+  onShelf: () => void;
   hasKey: boolean;
+  /** 1 级问题数：0 时按钮上不挂红点 */
+  issueCount: number;
+  onHealth: () => void;
+  onPlan: () => void;
+  /** 编排：正在跑或排队的任务数，0 时不挂角标 */
+  agentRunning: number;
+  onAgent: () => void;
+  onCast: () => void;
+  onArchive: () => void;
+  onReview: () => void;
 }) {
-  const { project, view, onView, budget, onExport, onSettings, hasKey } = props;
+  const {
+    project,
+    view,
+    onView,
+    budget,
+    onExport,
+    onSettings,
+    onShelf,
+    hasKey,
+    issueCount,
+    onHealth,
+    onPlan,
+    agentRunning,
+    onAgent,
+    onCast,
+    onArchive,
+    onReview,
+  } = props;
   return (
     <div className="topbar">
-      <span className="brand">墨台</span>
+      <button className="brand" onClick={onShelf} title="回书架">
+        墨台
+      </button>
+      <span className="crumb">书架 /</span>
       <span className="title">{project?.title ?? '未选择作品'}</span>
       <div className="spacer" />
       {budget && (
@@ -45,8 +81,29 @@ export function TopBar(props: {
           正文
         </button>
       </div>
-      <button onClick={() => onExport('txt')}>导出 txt</button>
-      <button onClick={() => onExport('md')}>md</button>
+      <button className="plan-entry" onClick={onPlan} title="写一章：拆成几场逐场写">
+        写一章
+      </button>
+      <button onClick={onAgent} title="编排：把这一章交给它写，写完你只做终审">
+        编排
+        {agentRunning > 0 && <span className="issue-dot agent-dot">{agentRunning}</span>}
+      </button>
+      <button onClick={onCast} title="多角色同台：同一场让几个写法各写一版，并排挑">
+        同台
+      </button>
+      <button onClick={onHealth} title="体检：查设定、状态、线索、摘要里会在几十章后才炸的问题">
+        体检
+        {issueCount > 0 && <span className="issue-dot">{issueCount}</span>}
+      </button>
+      <button onClick={onReview} title="审稿：把这一章过一遍，指出会在几十章后变成问题的地方">
+        审稿
+      </button>
+      <button onClick={onArchive} title="存档：把现在的正文存一份，改坏了能回">
+        存档
+      </button>
+      <button onClick={onExport} title="导出：电子书 / 纯文本 / Markdown，可选排版">
+        导出
+      </button>
       <button onClick={onSettings} title={hasKey ? '已配置 Key' : '还没有配置 Key'}>
         设置
       </button>
@@ -57,10 +114,11 @@ export function TopBar(props: {
 /* ------------------------------- 左栏 ------------------------------- */
 
 export function LeftRail(props: {
-  projects: (Project & { chapterCount: number })[];
+  projects: ProjectCard[];
   currentProjectId: string | null;
   tree: { project: Project; chapters: TreeChapter[] } | null;
   currentSceneId: string | null;
+  onShelf: () => void;
   onOpenProject: (id: string) => void;
   onCreateProject: () => void;
   onAddChapter: () => void;
@@ -69,6 +127,9 @@ export function LeftRail(props: {
   const { projects, currentProjectId, tree, currentSceneId } = props;
   return (
     <aside className="rail">
+      <button className="rail-shelf" onClick={props.onShelf}>
+        ← 书架
+      </button>
       <h3>作品库</h3>
       {projects.map((p) => (
         <div
@@ -76,8 +137,12 @@ export function LeftRail(props: {
           className={`item ${p.id === currentProjectId ? 'active' : ''}`}
           onClick={() => props.onOpenProject(p.id)}
         >
-          <span>{p.title}</span>
-          <span className="count">{p.chapterCount} 章</span>
+          <span>
+            {p.favorite && <span className="pin">★</span>}
+            {p.title}
+          </span>
+          {/* 锁着的书在这里也标一下：点它会先要口令，不给个招呼就弹框很突兀 */}
+          <span className="count">{p.locked ? '已锁' : `${p.chapters} 章`}</span>
         </div>
       ))}
       <div className="item" onClick={props.onCreateProject} style={{ color: 'var(--accent)' }}>
@@ -124,6 +189,8 @@ export function BubbleCard(props: {
   turn: Turn & { beats: Beat[] };
   prose: Block[];
   brief: string;
+  /** 这一场的出场角色：对话框的头像与名字牌。没角色就不画头像 */
+  speaker?: string | null;
   onAccept: () => void;
   onDiscard: () => void;
   onRegenerate: () => void;
@@ -131,58 +198,80 @@ export function BubbleCard(props: {
 }) {
   const { turn, prose, brief } = props;
   const accepted = turn.accepted;
-  const text = prose.map((b) => b.text).join('\n\n');
   const time = new Date(turn.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  const speaker = props.speaker?.trim() || null;
 
   return (
     <div className={`turn ${accepted ? 'accepted' : 'pending'}`}>
-      <div className="turn-head">
-        <span>{accepted ? '已接受' : '待接受'}</span>
-        <span>·</span>
-        <span>{time}</span>
-        <span>·</span>
-        <span>{STRENGTH_LABEL[turn.strength]}</span>
-        {turn.segments > 1 && <span>· 节拍 {turn.segments}</span>}
-        {turn.targetWords > 0 && <span>· 目标 {turn.targetWords.toLocaleString()} 字</span>}
-      </div>
-
-      <div className="brief" title={brief}>
-        {brief}
-      </div>
-
-      {turn.beats.length > 0 && (
-        <div className="chips">
-          {turn.beats.map((b) => (
-            <span key={b.id} className={`chip ${b.landed ?? 'unknown'} ${b.must ? 'must' : ''}`} title={LANDED_LABEL[b.landed ?? 'unknown']}>
-              {b.text}
-            </span>
-          ))}
+      {/* 旁白框：概要与要点。它们是"这一场要发生什么"，不是正文 */}
+      {(brief || turn.beats.length > 0) && (
+        <div className="narration">
+          <span className="tag">概要</span>
+          <div className="brief" title={brief}>
+            {brief}
+          </div>
+          {turn.beats.length > 0 && (
+            <div className="chips">
+              {turn.beats.map((b) => (
+                <span key={b.id} className={`chip ${b.landed ?? 'unknown'} ${b.must ? 'must' : ''}`} title={LANDED_LABEL[b.landed ?? 'unknown']}>
+                  {b.text}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
-      <div className="turn-body prose">
-        {paragraphs(text).map((p, i) => (
-          <p key={i} onDoubleClick={() => props.onEditProse(prose[0]?.id ?? '')}>
-            {p}
-          </p>
-        ))}
-      </div>
-
-      <div className="turn-actions">
-        {!accepted && (
-          <>
-            <button className="primary" onClick={props.onAccept}>
-              接受 ⏎
-            </button>
-            <button onClick={props.onRegenerate}>换一版</button>
-            <button onClick={props.onDiscard}>丢弃</button>
-          </>
+      {/* 已接受 = 对话框；待接受 = 思考泡泡。同一段内容，状态不同、框不同 */}
+      <div className={accepted ? 'dialogue' : 'thought'}>
+        {speaker && (
+          <div className="who">
+            <div className="face">{Array.from(speaker)[0]}</div>
+            <div className="name">{speaker}</div>
+          </div>
         )}
-        {accepted && <button className="ghost" onClick={props.onRegenerate}>从这里重跑</button>}
-        <span className="usage">
-          入 {(turn.promptTokens ?? 0).toLocaleString()} · 出 {(turn.completionTokens ?? 0).toLocaleString()} · ¥
-          {(turn.cost ?? 0).toFixed(4)}
-        </span>
+        <div className="turn-head">
+          <span>{accepted ? '已接受' : '待接受'}</span>
+          <span>·</span>
+          <span>{time}</span>
+          <span>·</span>
+          <span>{STRENGTH_LABEL[turn.strength]}</span>
+          {turn.segments > 1 && <span>· 节拍 {turn.segments}</span>}
+          {turn.targetWords > 0 && <span>· 目标 {turn.targetWords.toLocaleString()} 字</span>}
+        </div>
+
+        <div className="turn-body prose">
+          {/*
+            一块一个容器，并带上 data-block-id：划词改写要知道选区落在哪一块，
+            双击改段落也要改对那一块（早先无论双击哪一段都改的是第一块）。
+          */}
+          {prose.map((blk) => (
+            <div key={blk.id} className="prose-block" data-block-id={blk.id}>
+              {paragraphs(blk.text).map((p, i) => (
+                <p key={i} onDoubleClick={() => props.onEditProse(blk.id)}>
+                  {p}
+                </p>
+              ))}
+            </div>
+          ))}
+        </div>
+
+        <div className="turn-actions">
+          {!accepted && (
+            <>
+              <button className="primary" onClick={props.onAccept}>
+                接受 ⏎
+              </button>
+              <button onClick={props.onRegenerate}>换一版</button>
+              <button onClick={props.onDiscard}>丢弃</button>
+            </>
+          )}
+          {accepted && <button className="ghost" onClick={props.onRegenerate}>从这里重跑</button>}
+          <span className="usage">
+            入 {(turn.promptTokens ?? 0).toLocaleString()} · 出 {(turn.completionTokens ?? 0).toLocaleString()} · ¥
+            {(turn.cost ?? 0).toFixed(4)}
+          </span>
+        </div>
       </div>
     </div>
   );
@@ -201,7 +290,7 @@ export function StreamingCard(props: {
 }) {
   const pct = Math.min(100, Math.round((props.chars / Math.max(1, props.target)) * 100));
   return (
-    <div className="streaming">
+    <div className="streaming thought">
       <div className="turn-head">
         <span>生成中 · 第 {Math.min(props.seg + 1, props.total)} 段 / 共 {props.total} 段</span>
         <span>·</span>
@@ -241,9 +330,19 @@ export function Composer(props: {
   onSubmit: (text: string) => void;
   onGenerate: () => void;
   placeholder: string;
+  /** 首页示例卡带进来的预填概要；消费掉之后要 onSeedUsed 清空，否则会一直重填 */
+  seed?: string;
+  onSeedUsed?: () => void;
 }) {
   const [text, setText] = useState('');
   const ref = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!props.seed) return;
+    setText(props.seed);
+    props.onSeedUsed?.();
+    requestAnimationFrame(() => ref.current?.focus());
+  }, [props.seed, props]);
 
   const submit = () => {
     const v = text.trim();
@@ -363,40 +462,151 @@ export function PageFooter(props: {
 /* ------------------------------- 右栏 ------------------------------- */
 
 export function RightPanel(props: {
-  tab: 'beats' | 'pipeline' | 'settings';
-  onTab: (t: 'beats' | 'pipeline' | 'settings') => void;
+  tab: 'beats' | 'pipeline' | 'lore' | 'memory' | 'mods';
+  onTab: (t: 'beats' | 'pipeline' | 'lore' | 'memory' | 'mods') => void;
   beatsTurn: (Turn & { beats: Beat[] }) | null;
   onSaveBeats: (beats: { id: string; text: string; must?: boolean }[]) => void;
   pipeline: PipelinePayload | null;
-  settings: SettingsPayload | null;
-  settingsSpec: { key: string; label: string; group: string; kind: string; options?: readonly string[]; min?: number; max?: number; step?: number; hint?: string }[];
-  scope: 'app' | 'project';
-  onScope: (s: 'app' | 'project') => void;
-  onSaveSetting: (key: string, value: unknown) => void;
-  onResetSetting: (key: string) => void;
-  hasKey: boolean;
-  onSaveKey: (key: string) => void;
+  lore: LoreEntry[];
+  loreMatchText: string;
+  loreBusy: boolean;
+  memory: MemoryPayload | null;
+  sceneId: string | null;
+  onAddState: (v: { name: string; state: string; alive: boolean }) => void;
+  onDelState: (id: string) => void;
+  onAddThread: (v: { title: string; detail: string; dueAt: number | null }) => void;
+  onThreadStatus: (t: { id: string; status: string }, status: 'open' | 'resolved' | 'dropped') => void;
+  onRecomputeSummary: () => void;
+  onOpenScene: (sceneId: string) => void;
+  onNewLore: () => void;
+  onEditLore: (e: LoreEntry) => void;
+  onToggleLore: (e: LoreEntry) => void;
+  /** 导入角色卡：解析在外面做，这里只把文件交出去 */
+  onImportCard: (file: File) => void;
+  cardErr: string;
+  /** MOD 栈：整块传进来，面板自己只管画 */
+  mods: ModsPanelProps;
+  /** 设置已经是一个独立面板了，这里只留一个入口，不再放第二套半截表单 */
+  onSettings: () => void;
 }) {
+  const hitCount = props.lore.length;
+  const modCount = props.mods.payload?.mods.filter((m) => m.active).length ?? 0;
   return (
     <aside className="panel">
       <div className="tabs">
         <button className={props.tab === 'beats' ? 'on' : ''} onClick={() => props.onTab('beats')}>
           要点
         </button>
+        <button className={props.tab === 'lore' ? 'on' : ''} onClick={() => props.onTab('lore')}>
+          设定
+          {hitCount > 0 && <span className="tab-badge">{hitCount}</span>}
+        </button>
+        <button className={props.tab === 'memory' ? 'on' : ''} onClick={() => props.onTab('memory')} title="角色状态 · 线索 · 摘要">
+          记忆
+        </button>
+        <button className={props.tab === 'mods' ? 'on' : ''} onClick={() => props.onTab('mods')} title="写作模块：可开关、可调参、带作用域">
+          MOD
+          {modCount > 0 && <span className="tab-badge">{modCount}</span>}
+        </button>
         <button className={props.tab === 'pipeline' ? 'on' : ''} onClick={() => props.onTab('pipeline')}>
           管线
         </button>
-        <button className={props.tab === 'settings' ? 'on' : ''} onClick={() => props.onTab('settings')}>
-          设置
+        <button className="tab-gear" onClick={props.onSettings} title="设置（模型、Key、生成参数）">
+          设
         </button>
       </div>
       <div className="panel-body">
         {props.tab === 'beats' && <BeatsPanel {...props} />}
+        {props.tab === 'lore' && (
+          <LorePanel
+            entries={props.lore}
+            matchText={props.loreMatchText}
+            busy={props.loreBusy}
+            onNew={props.onNewLore}
+            onEdit={props.onEditLore}
+            onToggle={props.onToggleLore}
+            onImportCard={props.onImportCard}
+            importErr={props.cardErr}
+          />
+        )}
+        {props.tab === 'memory' &&
+          (props.memory ? (
+            <MemoryPanel
+              chapterIdx={props.memory.chapterIdx}
+              states={props.memory.states}
+              threads={props.memory.threads}
+              summaries={props.memory.summaries}
+              current={props.memory.current}
+              busy={props.loreBusy}
+              sceneId={props.sceneId}
+              onAddState={props.onAddState}
+              onDelState={props.onDelState}
+              onAddThread={props.onAddThread}
+              onThreadStatus={(t, status) =>
+                props.onThreadStatus(t as { id: string; status: string }, status)
+              }
+              onRecompute={props.onRecomputeSummary}
+              onOpenScene={props.onOpenScene}
+            />
+          ) : (
+            <div className="hint" style={{ color: 'var(--ink-3)' }}>
+              还没有记忆。打开一本书之后这里会有角色状态、线索与摘要。
+            </div>
+          ))}
         {props.tab === 'pipeline' && <PipelinePanel pipeline={props.pipeline} />}
-        {props.tab === 'settings' && <SettingsPanel {...props} />}
+        {props.tab === 'mods' && <ModsPanel {...props.mods} />}
       </div>
     </aside>
   );
+}
+
+/**
+ * 划词入库。
+ *
+ * 写作时最常冒出来的一句话是"这人刚才写的设定挺好，存一下"——
+ * 要人去右边开面板、打一遍标题、再把句子贴一遍，就不会有人用。
+ * 所以选完直接在选区旁边给一个按钮。
+ *
+ * 用 mouseup 而不是 selectionchange：后者在拖选过程中一直触发，
+ * 浮标会跟着手指抖；而且点击浮标本身会先清掉选区。
+ */
+export function SelectionGrab(props: {
+  onGrab: (pos: { x: number; y: number; text: string; blockId: string | null } | null) => void;
+  enabled: boolean;
+}) {
+  useEffect(() => {
+    if (!props.enabled) return;
+    const onUp = (e: MouseEvent) => {
+      // 点工具条本身不算新选区
+      if ((e.target as HTMLElement)?.closest('.sel-toolbar')) return;
+      // 等浏览器把选区定下来
+      setTimeout(() => {
+        const sel = window.getSelection();
+        const text = sel?.toString().trim() ?? '';
+        if (!sel || sel.rangeCount === 0 || text.length < 2 || text.length > 400) {
+          props.onGrab(null);
+          return;
+        }
+        // 只认正文区里的选区：菜单、设置里的选中不该弹这个
+        const node = sel.anchorNode;
+        const host = node && (node.nodeType === 1 ? (node as HTMLElement) : node.parentElement);
+        if (!host?.closest('.canvas')) {
+          props.onGrab(null);
+          return;
+        }
+        const r = sel.getRangeAt(0).getBoundingClientRect();
+        props.onGrab({
+          x: r.left + r.width / 2,
+          y: r.top - 10,
+          text,
+          blockId: host.closest('[data-block-id]')?.getAttribute('data-block-id') ?? null,
+        });
+      }, 10);
+    };
+    document.addEventListener('mouseup', onUp);
+    return () => document.removeEventListener('mouseup', onUp);
+  }, [props]);
+  return null;
 }
 
 function BeatsPanel(props: {
@@ -499,105 +709,3 @@ function PipelinePanel({ pipeline }: { pipeline: PipelinePayload | null }) {
   );
 }
 
-function SettingsPanel(props: {
-  settings: SettingsPayload | null;
-  settingsSpec: { key: string; label: string; group: string; kind: string; options?: readonly string[]; min?: number; max?: number; step?: number; hint?: string }[];
-  scope: 'app' | 'project';
-  onScope: (s: 'app' | 'project') => void;
-  onSaveSetting: (key: string, value: unknown) => void;
-  onResetSetting: (key: string) => void;
-  hasKey: boolean;
-  onSaveKey: (key: string) => void;
-}) {
-  const [key, setKey] = useState('');
-  const s = props.settings;
-  if (!s) return null;
-
-  const visible = props.settingsSpec.filter((x) =>
-    ['writing.pov', 'writing.prefix', 'writing.suffix', 'generate.targetWords', 'model.model', 'model.baseUrl', 'model.temperature', 'model.contextWindow'].includes(x.key),
-  );
-
-  return (
-    <>
-      <div className="field">
-        <label>
-          API Key
-          <span className="src">{props.hasKey ? '已配置' : '未配置'}</span>
-        </label>
-        <input
-          type="password"
-          placeholder={props.hasKey ? '已保存，输入新的可覆盖' : 'sk-…（不填则用演示文本）'}
-          value={key}
-          onChange={(e) => setKey(e.target.value)}
-        />
-        <div className="hint">存在本机 secrets.json。M0 明文，打包时换成系统加密存储。</div>
-        <button style={{ marginTop: 6 }} onClick={() => { props.onSaveKey(key); setKey(''); }} disabled={!key.trim()}>
-          保存 Key
-        </button>
-      </div>
-
-      <div className="seg" style={{ marginBottom: 12, display: 'flex' }}>
-        <button className={props.scope === 'app' ? 'on' : ''} onClick={() => props.onScope('app')} style={{ flex: 1 }}>
-          全局
-        </button>
-        <button className={props.scope === 'project' ? 'on' : ''} onClick={() => props.onScope('project')} style={{ flex: 1 }}>
-          本书
-        </button>
-      </div>
-
-      {visible.map((spec) => {
-        const value = s.values[spec.key];
-        const src = s.source[spec.key];
-        const overridden = (s.overrides[spec.key] ?? []).includes(props.scope);
-        return (
-          <div className="field" key={spec.key}>
-            <label>
-              {spec.label}
-              <span className="src">{overridden ? `${props.scope === 'app' ? '全局' : '本书'}已改` : src === 'default' ? '默认' : '继承'}</span>
-            </label>
-            {spec.kind === 'text' ? (
-              // 非受控 + 失焦才写：受控加逐字 onChange 会每敲一个字发一次请求
-              <textarea
-                key={`${spec.key}-${String(value ?? '')}-${src}`}
-                defaultValue={String(value ?? '')}
-                onBlur={(e) => props.onSaveSetting(spec.key, e.target.value)}
-              />
-            ) : spec.kind === 'enum' || spec.kind === 'string' ? (
-              spec.options ? (
-                <select value={String(value ?? '')} onChange={(e) => props.onSaveSetting(spec.key, e.target.value)}>
-                  {spec.options.map((o) => (
-                    <option key={o} value={o}>
-                      {o}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  key={`${spec.key}-${String(value ?? '')}-${src}`}
-                  defaultValue={String(value ?? '')}
-                  onBlur={(e) => props.onSaveSetting(spec.key, e.target.value)}
-                />
-              )
-            ) : (
-              <input
-                type="number"
-                value={Number(value ?? 0)}
-                min={spec.min}
-                max={spec.max}
-                step={spec.step}
-                onChange={(e) => props.onSaveSetting(spec.key, Number(e.target.value))}
-              />
-            )}
-            {spec.hint && <div className="hint">{spec.hint}</div>}
-            {overridden && (
-              <button className="ghost" onClick={() => props.onResetSetting(spec.key)}>
-                恢复继承
-              </button>
-            )}
-          </div>
-        );
-      })}
-      {s.issues.length > 0 && <div className="notice">{s.issues.slice(0, 4).join('；')}</div>}
-    </>
-  );
-}

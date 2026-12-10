@@ -3,20 +3,29 @@ import * as repo from '../db/repo.js';
 import { readComposeSettings, resolveSettings, type ComposeSettings } from '../../shared/settings.js';
 import type { PipelineContext, Turn } from '../../shared/types.js';
 import { seamTail } from '../../core/generate/stitch.js';
+import { matchLore, matchSource } from '../../core/lore/match.js';
+import { pickDigest, pickStates, pickThreads } from '../../core/memory/pick.js';
+import { activeMods, detectConflicts, modEffects, modTokens, toFragments } from '../../core/mods/stack.js';
+import { isLoreKind, isLoreTrigger, type LoreEntry } from '../../shared/lore.js';
 
 export interface BuiltContext {
   ctx: PipelineContext;
   settings: ComposeSettings;
   /** 上一次生成到哪了：界面上的"上一段结尾"和 prompt 的 ⑧ 段都用它 */
   previousText: string;
+  /** 这一场实际生效的 MOD：界面上的「谁吃了 token」和冲突黄条要跟注入保持一致 */
+  mods: {
+    activeIds: string[];
+    conflicts: { claim: string; mods: { id: string; name: string }[] }[];
+    tokens: number;
+  };
 }
 
 /**
  * 从库里拼出一次生成所需的上下文。
  *
- * M0 只有 ⑤ 前文这一块是真实内容，设定 / 记忆 / 线索都要等 M1、M2——
- * 这不是偷懒，是那些表还不该存在（表在功能之前建，一定会建错）。
- * 但接口先按最终形态定：每个字段都有位置，后面填进去不用改调用方。
+ * 真实的只有 ⑤ 设定（v5）与 ⑧ 前文；记忆、线索、角色还要等 M2。
+ * 接口按最终形态定：每个字段都有位置，填进去不用改调用方。
  */
 export function buildContext(
   db: Db,
@@ -26,6 +35,13 @@ export function buildContext(
     turn: Turn;
     /** 覆盖前文：分段生成时传"这一段的接缝"，不传则取场景最后一段 */
     previousText?: string;
+    /**
+     * 这一次生成额外加的后置词。
+     *
+     * 只给「多角色同台」用：同一场让几个写法各写一版，
+     * 差别就落在这一句上。它排在作品设置与 MOD 之后，不覆盖它们。
+     */
+    extraSuffix?: string;
   },
 ): BuiltContext {
   const settings = readComposeSettings(resolveSettings(repo.listSettings(db, input.projectId)));
@@ -38,27 +54,104 @@ export function buildContext(
 
   const previousText = input.previousText ?? seamTail(last, 600);
 
-  const ctx: PipelineContext = {
+  // 记忆全靠"这是第几章"：状态取 <= 这一章的最近一条，摘要取 <= 这一章的最近几条，
+  // 线索只取这一章到期或逾期的
+  const chapterIdx = repo.chapterIdxOfScene(db, input.sceneId);
+  const characters = pickStates(repo.listStates(db, input.projectId), chapterIdx);
+  const digest = pickDigest(repo.listSummaries(db, input.projectId), chapterIdx);
+  const threads = pickThreads(repo.listThreads(db, input.projectId), chapterIdx);
+
+  // MOD 栈：先算出这一场生效的，再让它的设定与配置一起进上下文
+  const allMods = repo.listMods(db, input.projectId);
+  const position = repo.scenePosition(db, input.sceneId) ?? {
+    projectId: input.projectId,
+    volumeId: null,
+    chapterId: null,
+    sceneId: input.sceneId,
+  };
+  const active = activeMods(allMods, position);
+  const vars = {
     pov: project?.pov ?? settings.pov,
-    // MOD 是 M4 的事，这里先留空数组——管线里那一段会自然变成 disabled
-    mods: [],
+    title: project?.title ?? '',
+    chapter: chapterIdx + 1,
+  };
+  const fx = modEffects(active);
+
+  const lore = matchLore(
+    [...repo.listEnabledLore(db, input.projectId), ...modLoreOf(active, input.projectId)],
+    {
+      // 用「上一段 + 概要 + 要点」当检索面。拿全书去匹配等于所有条目都命中
+      text: matchSource({
+        previousText,
+        brief: input.turn.input,
+        beats: repo.listBeats(db, input.turn.id).map((b) => b.text),
+      }),
+    },
+  );
+
+  const ctx: PipelineContext = {
+    pov: fx.pov ?? project?.pov ?? settings.pov,
+    // MOD 栈：按 idx 拼，带参数；compose 里那一段负责包成「【写作模块 · 名字】」
+    mods: toFragments(allMods, position, vars),
     blueprint: undefined,
-    characters: [],
-    lore: { always: [], keyed: [], auto: [] },
-    memory: { digest: '', items: [] },
-    threads: [],
+    characters,
+    lore: lore.bundle,
+    memory: { digest, items: [] },
+    threads,
     previousText,
     reference: [],
-    prefix: settings.prefix,
+    // MOD 的前置词拼在作品级之后：多条规矩并存，不是覆盖
+    prefix: [settings.prefix, fx.prefix].filter((x) => x && x.trim()).join('\n'),
     brief: input.turn.input,
     beats: repo.listBeats(db, input.turn.id),
-    suffix: settings.suffix,
+    suffix: [settings.suffix, fx.suffix, input.extraSuffix].filter((x) => x && x.trim()).join('\n'),
     strength: input.turn.strength,
     segments: input.turn.segments,
     targetWords: input.turn.targetWords,
   };
 
-  return { ctx, settings, previousText };
+  // MOD 可以推荐采样参数：栈里靠后的覆盖靠前的，都没给就用作品设置
+  const effective: ComposeSettings = {
+    ...settings,
+    temperature: fx.temperature ?? settings.temperature,
+    topP: fx.topP ?? settings.topP,
+  };
+
+  return {
+    ctx,
+    settings: effective,
+    previousText,
+    mods: {
+      activeIds: active.map((m) => m.id),
+      conflicts: detectConflicts(active),
+      tokens: active.reduce((n, m) => n + modTokens(m, vars), 0),
+    },
+  };
+}
+
+/** MOD 自带的设定条目：只有启用且在作用域内的 MOD 才参与匹配 */
+function modLoreOf(active: ReturnType<typeof activeMods>, projectId: string): LoreEntry[] {
+  const out: LoreEntry[] = [];
+  for (const m of active) {
+    m.lore.forEach((x, i) => {
+      if (x.enabled === false) return;
+      out.push({
+        // id 带 mod 前缀：命中预览里要能看出"这条是哪个 MOD 带来的"
+        id: `mod:${m.id}:${i}`,
+        projectId,
+        kind: isLoreKind(x.kind) ? x.kind : 'setting',
+        title: x.title ?? '',
+        keys: Array.isArray(x.keys) ? x.keys : [],
+        trigger: isLoreTrigger(x.trigger) ? x.trigger : 'auto',
+        body: x.body ?? '',
+        priority: Number(x.priority) || 0,
+        enabled: true,
+        createdAt: m.createdAt,
+        updatedAt: m.updatedAt,
+      });
+    });
+  }
+  return out;
 }
 
 /** 作品里最后一段正文：新开一轮时，界面用它在输入框上方显示"接着写" */

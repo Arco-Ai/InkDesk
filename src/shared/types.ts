@@ -36,6 +36,23 @@ export interface Project {
   createdAt: number;
   updatedAt: number;
   deletedAt: number | null;
+  /** 书架置顶用 */
+  favorite: boolean;
+  /** covers/ 下的文件名；null 表示用程序画的渐变封面 */
+  cover: string | null;
+  /** 上次打开的时间，只给「最近」排序用 */
+  openedAt: number | null;
+  /** 上着锁：不是加密，是「打开、导出、删除、换封面」都要先给口令 */
+  locked: boolean;
+  /** 专色 id（见 shared/accent.ts）；null 表示没挑过，按书名算一个 */
+  accent: string | null;
+}
+
+/** 书架卡片：作品本身 + 一次聚合算出来的展示数 */
+export interface ProjectCard extends Project {
+  chapters: number;
+  chars: number;
+  lastEditedAt: number;
 }
 
 export interface Volume {

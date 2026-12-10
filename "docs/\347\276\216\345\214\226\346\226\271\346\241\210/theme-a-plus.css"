@@ -1,0 +1,496 @@
+/*
+ * 方案 A+ ·「原稿」—— 同人志的进阶版
+ *
+ * A 只是"粗描边 + 硬阴影"，那套语言任何扁平 UI 都能用，看久了还是像普通软件。
+ * A+ 换的是**只有漫画才有的那几样东西**：
+ *
+ *   1. 分格书架   —— 书架不是卡片网格，是一页漫画：白格 + 黑色沟槽 + 斜切分格线
+ *   2. 一本书一种专色 —— 强调色跟着作品走（长夜朱红、青崖观群青、雨巷明黄），
+ *                        正文区永远黑白；书架五颜六色，写作时安静
+ *   3. 三种气泡对应三种状态 —— 旁白框（概要）/ 对话框（正文，尾巴指向角色）/
+ *                              思考泡泡（正在写、待定）
+ *   4. 网点与拟声词 —— 封面网点、集中线速度线、贴纸式拟声词、红色印章式状态
+ *
+ * 底线没变：正文区不描边、不上色、不加动效。
+ */
+
+:root {
+  --paper: #fdfdfb;
+  --paper-2: #f1f0ec;
+  --panel: #ffffff;
+  --rail: #f6f5f1;
+
+  --ink: #161616;
+  --ink-2: #3a3a3a;
+  --ink-3: #7a7a76;
+  --line: #161616;
+
+  --accent: #e5484d;
+  --accent-soft: #ffe9e9;
+  --accent-ink: #ffffff;
+  --accent-2: #ffd23f;
+
+  --radius: 6px;
+  --radius-sm: 4px;
+  --border-w: 2px;
+  --shadow: 4px 4px 0 #161616;
+
+  --font-ui: 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
+  --font-title: 'Source Han Sans SC', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
+  --font-prose: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'SimSun', serif;
+  --prose-size: 17px;
+  --prose-line: 1.95;
+
+  --cover-bg: #ffd23f;
+  --cover-ink: #161616;
+  --page: #dcdad4;
+
+  /* 网点：整站通用的一层纸感 */
+  --tone: radial-gradient(rgba(22, 22, 22, 0.42) 1.15px, transparent 1.35px);
+}
+
+body {
+  background: var(--page);
+}
+
+/* 每本书自己的专色：只改 --accent，别的都跟着走 */
+[data-accent='red'] {
+  --accent: #e5484d;
+  --accent-soft: #ffe9e9;
+}
+[data-accent='blue'] {
+  --accent: #2f5bd8;
+  --accent-soft: #e4ebff;
+}
+[data-accent='yellow'] {
+  --accent: #e8a200;
+  --accent-soft: #fff3cf;
+}
+[data-accent='mint'] {
+  --accent: #12a37a;
+  --accent-soft: #dff6ee;
+}
+
+.shelf-title,
+.brand,
+.crumb b,
+.logo b,
+.dialog h3,
+.cover-title {
+  font-weight: 800;
+}
+
+/* ------------------------------ 期刊页眉 ------------------------------ */
+
+.masthead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--panel);
+  border-bottom: 3px solid #161616;
+}
+.masthead .logo {
+  margin: 0;
+}
+.masthead .logo b {
+  background: #161616;
+  color: #ffffff;
+  padding: 2px 9px;
+  letter-spacing: 0.2em;
+}
+.masthead .issue {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--ink-2);
+}
+.masthead .spacer {
+  flex: 1;
+}
+.masthead .tb-btn {
+  border-width: 2px;
+  font-weight: 700;
+}
+.masthead .tb-btn.on {
+  background: #161616;
+  border-color: #161616;
+  color: #ffffff;
+}
+
+/* ------------------------------ 分格书架 ------------------------------ */
+
+.panels {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 10px;
+  background: #161616;
+  padding: 10px;
+}
+.panel {
+  position: relative;
+  background: #ffffff;
+  padding: 12px;
+  min-height: 196px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.panel.w6 {
+  grid-column: span 6;
+}
+.panel.w3 {
+  grid-column: span 3;
+}
+/* 斜切分格：左下角被切掉一块，露出黑色沟槽。
+   切口是斜的，越靠下越宽——所以底部那行字要往右让出去 */
+.panel.slant {
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 7% 100%);
+  padding-left: 46px;
+}
+.panel.slant-r {
+  clip-path: polygon(0 0, 93% 0, 100% 100%, 0 100%);
+  padding-right: 46px;
+}
+.panel.slant-r .panel-tag {
+  right: 44px;
+  top: 14px;
+}
+
+.panel-no {
+  position: absolute;
+  top: 0;
+  left: 0;
+  background: #161616;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  padding: 2px 9px;
+  z-index: 2;
+}
+.panel-tag {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  background: var(--accent);
+  color: #ffffff;
+  border: 2px solid #161616;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 1px 8px;
+  transform: rotate(5deg);
+  box-shadow: 2px 2px 0 #161616;
+}
+
+.panel-cover {
+  flex: 1;
+  background-color: var(--accent-soft);
+  background-image: var(--tone);
+  background-size: 9px 9px;
+  border: 2px solid #161616;
+  display: flex;
+  align-items: flex-end;
+  padding: 10px;
+  min-height: 120px;
+}
+.panel-cover .cover-title {
+  background: #161616;
+  color: #ffffff;
+  padding: 3px 10px;
+  font-size: 14px;
+}
+.panel-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+.panel-foot b {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.panel.new {
+  background: #f6f5f1;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--ink-2);
+  border: 2px dashed #161616;
+  margin: 2px;
+}
+.panel.new i {
+  font-style: normal;
+  font-size: 26px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+/* 集中线：用在"正在写"和空状态上 */
+.speed {
+  background-image: repeating-conic-gradient(from 0deg at 50% 55%, rgba(22, 22, 22, 0.16) 0deg 1.2deg, transparent 1.2deg 7deg);
+}
+
+/* ------------------------------ 三种气泡 ------------------------------ */
+
+.canvas {
+  background: #ffffff;
+}
+
+/* ① 旁白框：概要 */
+.narration {
+  position: relative;
+  background: #ffffff;
+  border: 2px solid #161616;
+  box-shadow: var(--shadow);
+  padding: 16px 14px 10px;
+  margin-bottom: 18px;
+}
+.narration .tag {
+  position: absolute;
+  top: -11px;
+  left: 10px;
+  background: #161616;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 1px 9px;
+  letter-spacing: 0.1em;
+}
+.narration .brief {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+}
+
+/* ② 对话框：正文，尾巴指向角色 */
+.dialogue {
+  position: relative;
+  background: #ffffff;
+  border: 2px solid #161616;
+  border-radius: 20px;
+  box-shadow: var(--shadow);
+  padding: 14px 20px 14px 78px;
+  margin-bottom: 22px;
+}
+.dialogue .who {
+  position: absolute;
+  left: 18px;
+  top: 16px;
+  width: 44px;
+  text-align: center;
+}
+.dialogue .face {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 2px solid #161616;
+  background-color: var(--accent-soft);
+  background-image: var(--tone);
+  background-size: 6px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-title);
+  font-weight: 800;
+  font-size: 15px;
+  color: #161616;
+}
+.dialogue .name {
+  margin-top: 3px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: #161616;
+  color: #ffffff;
+  padding: 0 4px;
+}
+.dialogue::after {
+  content: '';
+  position: absolute;
+  left: 40px;
+  bottom: -11px;
+  width: 18px;
+  height: 18px;
+  background: #ffffff;
+  border-right: 2px solid #161616;
+  border-bottom: 2px solid #161616;
+  transform: rotate(45deg);
+}
+.dialogue .head {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  margin-bottom: 8px;
+}
+.dialogue .head b {
+  color: var(--accent);
+}
+
+/* ③ 思考泡泡：正在写 / 待定 */
+.thought {
+  position: relative;
+  background: #ffffff;
+  border: 2px dashed #161616;
+  border-radius: 26px;
+  padding: 14px 18px;
+  margin-bottom: 18px;
+}
+.thought::before,
+.thought::after {
+  content: '';
+  position: absolute;
+  border: 2px solid #161616;
+  background: #ffffff;
+  border-radius: 50%;
+}
+.thought::before {
+  left: 30px;
+  bottom: -18px;
+  width: 12px;
+  height: 12px;
+}
+.thought::after {
+  left: 20px;
+  bottom: -32px;
+  width: 7px;
+  height: 7px;
+}
+.thought .head {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  margin-bottom: 6px;
+}
+.thought .typing {
+  font-family: var(--font-prose);
+  font-size: var(--prose-size);
+  line-height: var(--prose-line);
+  color: var(--ink);
+}
+
+/* 印章式状态 */
+.stamp {
+  display: inline-block;
+  border: 3px double var(--accent);
+  color: var(--accent);
+  font-family: var(--font-title);
+  font-weight: 800;
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  padding: 1px 8px;
+  transform: rotate(-7deg);
+}
+
+/* 拟声词贴纸 */
+.sfx {
+  font-family: var(--font-title);
+  font-weight: 900;
+  font-size: 20px;
+  line-height: 1;
+  color: #161616;
+  text-shadow: 2px 2px 0 var(--accent-2), -1px -1px 0 #ffffff;
+  transform: rotate(-9deg);
+  display: inline-block;
+  user-select: none;
+}
+.sfx.small {
+  font-size: 14px;
+}
+
+/* 按钮：贴纸，按下去阴影收掉 */
+.btn,
+.tb-btn {
+  border-width: 2px;
+  font-weight: 700;
+  box-shadow: 2px 2px 0 #161616;
+  transition: transform 0.08s, box-shadow 0.08s;
+}
+.btn:active,
+.tb-btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: 0 0 0 #161616;
+}
+.btn.primary {
+  background: var(--accent);
+  border-color: #161616;
+  color: #ffffff;
+}
+.tb-btn.on,
+.tab.on {
+  background: #161616;
+  border-color: #161616;
+  color: #ffffff;
+  box-shadow: 2px 2px 0 var(--accent);
+}
+
+.chip {
+  background: #161616;
+  color: #ffffff;
+  border-radius: 3px;
+  font-weight: 700;
+}
+.chip:nth-child(2) {
+  background: var(--accent);
+}
+
+.rail-item.on,
+.tree .node.on {
+  background: #161616;
+  color: #ffffff;
+  font-weight: 700;
+}
+.rail-item.on em,
+.tree .node.on em {
+  color: #ffffff;
+}
+
+.point {
+  border-width: 2px;
+}
+.point i {
+  background: #161616;
+  color: #ffffff;
+  font-weight: 800;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  font-size: 10.5px;
+}
+
+/* 弹窗：粗边 + 网点标题条 */
+.dialog {
+  border-width: 2px;
+  box-shadow: 6px 6px 0 #161616;
+  padding-top: 0;
+  overflow: hidden;
+}
+.dialog h3 {
+  margin: 0 -16px 10px;
+  padding: 8px 16px;
+  background-color: var(--accent-soft);
+  background-image: var(--tone);
+  background-size: 8px 8px;
+  border-bottom: 2px solid #161616;
+}
+.dialog h3 span {
+  background: #161616;
+  color: #ffffff;
+  padding: 1px 9px;
+}
+
+.search {
+  border-width: 2px;
+  border-radius: 4px;
+}
+
+@media (max-width: 860px) {
+  .panel.w6,
+  .panel.w3 {
+    grid-column: span 12;
+  }
+}

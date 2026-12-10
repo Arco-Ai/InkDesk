@@ -7,3 +7,15 @@ dist/
 secrets.json
 .DS_Store
 *.log
+
+# 打包产物
+release/
+
+# 开发期核对产物（截图、探针脚本）
+.verify/
+
+# 美化阶段的四套备选主题稿：本地留档，不入库
+docs/美化方案/
+
+# 旧界面截图留档（M0 时期，已与新主题不符）
+preview/

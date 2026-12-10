@@ -1,0 +1,123 @@
+/*
+ * 方案 B · 樱花轻小说 —— 萌系文具风
+ *
+ * 气质：粉蓝渐变 + 圆体 + 大圆角 + 贴纸。轻小说封面、便利店文具、少女手账。
+ * 界面"软"，但正文不追圆体：长篇阅读用明朝/宋体，圆体只出现在界面与标题上。
+ *
+ * 适合：写轻小说、恋爱、校园、日常的人。
+ * 代价：① 圆体要打包（CJK 8–15 MB）；② 粉彩做正文底色会累眼，正文区必须是白/奶油；
+ *      ③ 纯 CSS 做不出"萌"，要么配插画/吉祥物素材，要么就只是粉。
+ */
+
+:root {
+  --paper: #fff8f4;
+  --paper-2: #ffeef2;
+  --panel: #ffffff;
+  --rail: #fff1f5;
+
+  --ink: #40375a;
+  --ink-2: #6b6184;
+  --ink-3: #a79fbd;
+  --line: #f6d5df;
+
+  --accent: #ff6f9c;
+  --accent-soft: #ffe6ee;
+  --accent-ink: #ffffff;
+  --accent-2: #6ec1ff;
+
+  --radius: 18px;
+  --radius-sm: 999px;
+  --border-w: 1px;
+  --shadow: 0 8px 20px rgba(255, 111, 156, 0.16);
+
+  --font-ui: 'Resource Han Rounded CN', '寒蝉圆黑体', 'Yuanti SC', 'Microsoft YaHei UI', sans-serif;
+  --font-title: 'Resource Han Rounded CN', '寒蝉圆黑体', 'Yuanti SC', 'Microsoft YaHei UI', sans-serif;
+  --font-prose: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'SimSun', serif;
+  --prose-size: 17px;
+  --prose-line: 1.95;
+
+  --cover-bg: linear-gradient(135deg, #ffd1dc 0%, #ffe9c9 45%, #cfe8ff 100%);
+  --cover-ink: #40375a;
+  --page: #f6eef0;
+}
+
+/* 界面全圆体，正文不动 */
+body,
+.btn,
+.tb-btn,
+.tab,
+.chip {
+  font-family: var(--font-ui);
+}
+
+.shelf-title,
+.brand,
+.crumb b,
+.logo b,
+.dialog h3,
+.cover-title {
+  font-weight: 700;
+}
+
+/* 封面：渐变 + 贴纸角标 */
+.cover-title {
+  background: rgba(255, 255, 255, 0.82);
+  padding: 3px 12px;
+  border-radius: 999px;
+  font-size: 13.5px;
+}
+.cover-tag {
+  background: #ffffff;
+  color: var(--accent);
+  border: 2px solid #ffffff;
+  border-radius: 999px;
+  box-shadow: 0 3px 8px rgba(255, 111, 156, 0.35);
+  transform: rotate(6deg);
+  font-weight: 700;
+}
+
+/* 按钮与标签：胶囊 */
+.btn,
+.tb-btn {
+  border-radius: 999px;
+  padding: 4px 14px;
+}
+.tab.on,
+.chip {
+  border-radius: 999px;
+}
+.chip:nth-child(2) {
+  background: #e3f2ff;
+  color: #2f7fc4;
+}
+.chip:nth-child(3) {
+  background: #e9fbf1;
+  color: #2f8f62;
+}
+
+.rail-item.on,
+.tree .node.on {
+  background: var(--accent-soft);
+  color: #d94b7a;
+  font-weight: 700;
+}
+
+/* 气泡：软卡片 + 顶部一条渐变丝带 */
+.turn {
+  border-color: #fbe1e8;
+  padding-top: 18px;
+}
+.turn::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  height: 4px;
+  border-radius: 18px 18px 0 0;
+  background: linear-gradient(90deg, #ff6f9c, #ffb86b, #6ec1ff);
+}
+
+.search {
+  border-radius: 999px;
+}

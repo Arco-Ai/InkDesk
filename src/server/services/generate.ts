@@ -17,11 +17,21 @@ export interface RunOpts {
   sceneId: string;
   turnId: string;
   apiKey: string | null;
+  /**
+   * 当前提供商给出的端点。
+   *
+   * settings 里也有一份 baseUrl/model（M0 的遗留），但那只是兜底：
+   * 提供商列表才是"用谁"的唯一真相，这里不覆盖就会出现
+   * "设置里换了提供商，生成却还在打老地址"。
+   */
+  endpoint?: { baseUrl: string; model: string };
   signal: AbortSignal;
   /** 没有 key 时用演示文本，让人能先把界面走一遍 */
   demo?: boolean;
   /** 演示模式每块之间的停顿，测试里传 0 */
   demoDelayMs?: number;
+  /** 这一次额外加的后置词（多角色同台用） */
+  extraSuffix?: string;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -140,6 +150,7 @@ export async function* generateBubble(o: RunOpts): AsyncGenerator<TurnEvent> {
       projectId: o.projectId,
       sceneId: turn.sceneId,
       turn,
+      extraSuffix: o.extraSuffix,
     });
     // ② 接缝：把"已经写出的最后 200 字"当上一段喂回去，而不是整篇
     const composed = compose(
@@ -152,6 +163,9 @@ export async function* generateBubble(o: RunOpts): AsyncGenerator<TurnEvent> {
       { contextWindow: settings.contextWindow, perCallWords: plan.perCall },
     );
     for (const w of composed.warnings) if (!warnings.includes(w)) warnings.push(w);
+
+    const baseUrl = o.endpoint?.baseUrl || settings.baseUrl;
+    const model = o.endpoint?.model || settings.model;
 
     let seg = '';
     const started = Date.now();
@@ -180,9 +194,9 @@ export async function* generateBubble(o: RunOpts): AsyncGenerator<TurnEvent> {
     } else {
       try {
         for await (const chunk of streamChat({
-          baseUrl: settings.baseUrl,
+          baseUrl,
           apiKey: o.apiKey!,
-          model: settings.model,
+          model,
           messages: composed.messages,
           temperature: settings.temperature,
           topP: settings.topP,
@@ -205,7 +219,7 @@ export async function* generateBubble(o: RunOpts): AsyncGenerator<TurnEvent> {
     }
 
     const latency = Date.now() - started;
-    const u = usageOf(usage, settings.model, price);
+    const u = usageOf(usage, model, price);
     totalPrompt += u.promptTokens;
     totalCompletion += u.completionTokens;
     totalCost += u.cost;
@@ -216,7 +230,7 @@ export async function* generateBubble(o: RunOpts): AsyncGenerator<TurnEvent> {
       segmentIdx: i,
       ts: Date.now(),
       role: 'draft',
-      model: settings.model,
+      model,
       promptTokens: u.promptTokens,
       completionTokens: u.completionTokens,
       cachedTokens: usage.cachedTokens,

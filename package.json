@@ -4,17 +4,19 @@
   "private": true,
   "description": "墨台 InkDesk — 本地优先的长篇小说写作客户端",
   "type": "module",
-  "main": "src/electron/main.ts",
+  "main": "dist/electron/main.cjs",
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:engine": "tsx src/server/index.ts",
     "dev:web": "vite",
-    "build": "vite build",
+    "build": "vite build && node scripts/build-electron.mjs",
     "start": "tsx src/server/index.ts",
-    "app": "npm run build && electron .",
-    "test": "vitest run",
+    "app": "npm run build && node scripts/app.mjs",
+    "smoke": "node scripts/build-electron.mjs && node scripts/app.mjs --smoke",
+    "test": "vitest run --pool=threads --no-file-parallelism",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "dist": "npm run build && electron-builder --win portable"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
@@ -22,6 +24,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
     "jsdom": "^31.0.1",
     "tsx": "^4.23.15",
     "typescript": "^5.7.2",
@@ -31,5 +34,6 @@
   "dependencies": {
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
-  }
+  },
+  "author": "Arco"
 }

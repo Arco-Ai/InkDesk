@@ -1,5 +1,6 @@
 import type { DatabaseSync as DatabaseSyncCtor } from 'node:sqlite';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { MIGRATIONS, SCHEMA_VERSION } from './schema.js';
@@ -10,8 +11,13 @@ import { MIGRATIONS, SCHEMA_VERSION } from './schema.js';
  * 两个原因：① 测试跑在 Vite 里，静态 import 'node:sqlite' 会被它去掉
  * `node:` 前缀去找 npm 包 "sqlite"，直接报模块不存在；② 这是内置模块，
  * 用 require 拿反而更明确地告诉打包器"别管我"。
+ *
+ * 打包成 CJS（桌面版）时没有 import.meta.url，得退回 __filename——
+ * 两种形态都要能跑，所以这里分支判断而不是写死。
  */
-const nodeRequire = createRequire(import.meta.url);
+const moduleUrl =
+  typeof __filename === 'string' ? pathToFileURL(__filename).href : import.meta.url;
+const nodeRequire = createRequire(moduleUrl);
 const { DatabaseSync } = nodeRequire('node:sqlite') as { DatabaseSync: typeof DatabaseSyncCtor };
 
 

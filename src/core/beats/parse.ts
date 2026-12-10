@@ -173,3 +173,18 @@ export function toBeats(drafts: BeatDraft[], idFn: () => string): Beat[] {
     landed: 'unknown' as const,
   }));
 }
+
+/**
+ * 没接模型时的要点：按行切，再不行按句切。
+ *
+ * 放在 core 而不是某个路由里：编排（M5）与单轮生成走的是同一条路，
+ * 两处各写一份，迟早出现"手动点是一套要点、自动写是另一套"。
+ */
+export function roughBeats(brief: string): BeatDraft[] {
+  const byLine = brief
+    .split(/\n+/)
+    .map((s) => s.replace(/^\s*(?:[-*·]|\d+[.、)])\s*/, '').trim())
+    .filter(Boolean);
+  const items = byLine.length > 1 ? byLine : brief.split(/(?<=[。；;])/).map((s) => s.trim()).filter(Boolean);
+  return items.slice(0, 6).map((text) => ({ text: text.replace(/[。；;]$/, ''), kind: 'action' as const, must: false }));
+}

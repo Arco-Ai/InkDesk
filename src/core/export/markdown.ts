@@ -43,7 +43,8 @@ export function chapterText(chapter: ExportChapter): string {
   return chapter.scenes.flatMap(sceneParagraphs).join('\n\n');
 }
 
-function chapterHeading(c: ExportChapter): string {
+/** 章标题：`第一章 长夜`。导出成 txt、md、epub 都用这一个，不各写各的 */
+export function chapterHeading(c: ExportChapter): string {
   const n = c.idx + 1;
   return c.title?.trim() ? `第${cn(n)}章 ${c.title.trim()}` : `第${cn(n)}章`;
 }
