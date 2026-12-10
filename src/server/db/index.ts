@@ -1,0 +1,145 @@
+import type { DatabaseSync as DatabaseSyncCtor } from 'node:sqlite';
+import { createRequire } from 'node:module';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { MIGRATIONS, SCHEMA_VERSION } from './schema.js';
+
+/**
+ * 用 createRequire 拿 node:sqlite，而不是静态 import。
+ *
+ * 两个原因：① 测试跑在 Vite 里，静态 import 'node:sqlite' 会被它去掉
+ * `node:` 前缀去找 npm 包 "sqlite"，直接报模块不存在；② 这是内置模块，
+ * 用 require 拿反而更明确地告诉打包器"别管我"。
+ */
+const nodeRequire = createRequire(import.meta.url);
+const { DatabaseSync } = nodeRequire('node:sqlite') as { DatabaseSync: typeof DatabaseSyncCtor };
+
+
+export type SqlValue = string | number | bigint | null | Uint8Array;
+
+export interface Db {
+  readonly file: string;
+  readonly sql: InstanceType<typeof DatabaseSync>;
+  all<T = Record<string, unknown>>(sql: string, ...params: SqlValue[]): T[];
+  get<T = Record<string, unknown>>(sql: string, ...params: SqlValue[]): T | undefined;
+  run(sql: string, ...params: SqlValue[]): void;
+  /** 事务：抛异常自动回滚。repo 里凡是"多表一起改"都必须走它 */
+  tx<T>(fn: () => T): T;
+  close(): void;
+}
+
+export function openDb(file: string): Db {
+  const sql = new DatabaseSync(file);
+  // WAL：写作时界面在不停地读，生成在不停地写，不隔离会互相卡
+  sql.exec('PRAGMA journal_mode = WAL');
+  sql.exec('PRAGMA foreign_keys = ON');
+  sql.exec('PRAGMA synchronous = NORMAL');
+  sql.exec('PRAGMA busy_timeout = 5000');
+
+  let depth = 0;
+  const db: Db = {
+    file,
+    sql,
+    all<T>(q: string, ...p: SqlValue[]): T[] {
+      return sql.prepare(q).all(...p) as unknown as T[];
+    },
+    get<T>(q: string, ...p: SqlValue[]): T | undefined {
+      return sql.prepare(q).get(...p) as unknown as T | undefined;
+    },
+    run(q: string, ...p: SqlValue[]): void {
+      sql.prepare(q).run(...p);
+    },
+    tx<T>(fn: () => T): T {
+      if (depth > 0) return fn(); // 嵌套事务并入外层，避免 SAVEPOINT 越写越乱
+      depth++;
+      sql.exec('BEGIN IMMEDIATE');
+      try {
+        const r = fn();
+        sql.exec('COMMIT');
+        return r;
+      } catch (e) {
+        try {
+          sql.exec('ROLLBACK');
+        } catch {
+          /* 已经回滚过就算了 */
+        }
+        throw e;
+      } finally {
+        depth--;
+      }
+    },
+    close() {
+      sql.close();
+    },
+  };
+  return db;
+}
+
+export interface MigrateResult {
+  from: number;
+  to: number;
+  applied: string[];
+  backup: string | null;
+}
+
+/**
+ * 迁移 + 迁移前快照。
+ *
+ * 快照必须在改表之前做，而且必须"先复制成功再动手"——迁移失败还能退回原库。
+ * 这是唯一一类"做错了就从数据层面无法挽回"的操作，比任何功能都值得小心。
+ */
+export function migrate(db: Db, opts: { backupDir?: string; keep?: number } = {}): MigrateResult {
+  const row = db.get<{ user_version: number }>('PRAGMA user_version');
+  const from = row?.user_version ?? 0;
+  const pending = MIGRATIONS.filter((m) => m.version > from).sort((a, b) => a.version - b.version);
+  if (pending.length === 0) return { from, to: from, applied: [], backup: null };
+
+  let backup: string | null = null;
+  if (opts.backupDir && from > 0 && existsSync(db.file) && statSync(db.file).size > 0) {
+    mkdirSync(opts.backupDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    backup = join(opts.backupDir, `${stamp}-before-v${pending[pending.length - 1].version}.db`);
+    copyFileSync(db.file, backup);
+    pruneBackups(opts.backupDir, opts.keep ?? 20);
+  }
+
+  const applied: string[] = [];
+  db.tx(() => {
+    for (const m of pending) {
+      db.sql.exec(m.sql);
+      db.sql.exec(`PRAGMA user_version = ${m.version}`);
+      applied.push(`${m.version}_${m.name}`);
+    }
+  });
+
+  return { from, to: SCHEMA_VERSION, applied, backup };
+}
+
+/** 只留最近 N 份，否则 backups/ 会无声地涨到几个 G */
+export function pruneBackups(dir: string, keep = 20): string[] {
+  if (!existsSync(dir)) return [];
+  const files = readdirSync(dir)
+    .filter((f) => f.endsWith('.db'))
+    .map((f) => ({ f, t: statSync(join(dir, f)).mtimeMs }))
+    .sort((a, b) => b.t - a.t);
+  const removed: string[] = [];
+  for (const x of files.slice(keep)) {
+    try {
+      unlinkSync(join(dir, x.f));
+      removed.push(x.f);
+    } catch {
+      /* 删不掉就算了，不能因为清理失败而挡住启动 */
+    }
+  }
+  return removed;
+}
+
+/** 退出时的整库快照（和迁移前快照同一套目录） */
+export function snapshotNow(db: Db, dir: string, tag = 'exit'): string {
+  mkdirSync(dir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const dest = join(dir, `${stamp}-${tag}.db`);
+  copyFileSync(db.file, dest);
+  pruneBackups(dir, 20);
+  return dest;
+}

@@ -1,0 +1,35 @@
+{
+  "name": "inkdesk",
+  "version": "0.0.1",
+  "private": true,
+  "description": "墨台 InkDesk — 本地优先的长篇小说写作客户端",
+  "type": "module",
+  "main": "src/electron/main.ts",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:engine": "tsx src/server/index.ts",
+    "dev:web": "vite",
+    "build": "vite build",
+    "start": "tsx src/server/index.ts",
+    "app": "npm run build && electron .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.7.0",
+    "jsdom": "^31.0.1",
+    "tsx": "^4.23.15",
+    "typescript": "^5.7.2",
+    "vite": "^8.4.2",
+    "vitest": "^2.1.8"
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  }
+}
