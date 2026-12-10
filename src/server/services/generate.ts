@@ -25,6 +25,8 @@ export interface RunOpts {
    * "设置里换了提供商，生成却还在打老地址"。
    */
   endpoint?: { baseUrl: string; model: string };
+  /** 这次用的是哪个提供商（只用来查单价；没有就按模型名查） */
+  providerId?: string;
   signal: AbortSignal;
   /** 没有 key 时用演示文本，让人能先把界面走一遍 */
   demo?: boolean;
@@ -119,10 +121,15 @@ export async function* generateBubble(o: RunOpts): AsyncGenerator<TurnEvent> {
     return;
   }
 
-  const price = repo.priceOf(o.db, 'deepseek', turn.model ?? '');
+  const priceRow = repo.priceOfModel(o.db, turn.model ?? '', o.providerId);
+  const price = priceRow ?? { inputPerM: 0, outputPerM: 0, cachedInputPerM: 0, currency: 'CNY', fxRate: 1 };
   const plan = planCalls(turn.targetWords);
   const warnings: string[] = [];
   const demo = o.demo === true || !o.apiKey;
+  // 没单价就别假装是 0 元：说一句，人才知道要补价格表
+  if (!priceRow && !demo) {
+    warnings.push(`没有「${turn.model || '这个模型'}」的单价，这一轮的费用按 0 算（不是免费，是没配价格）`);
+  }
 
   yield { t: 'plan', calls: plan.calls, perCall: plan.perCall, targetWords: turn.targetWords };
   if (plan.unreachable) warnings.push(`目标 ${turn.targetWords} 字超过单次上限×分段数，实际最多约 ${plan.projected} 字`);

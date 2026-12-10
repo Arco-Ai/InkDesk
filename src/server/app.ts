@@ -11,7 +11,8 @@ import { toMarkdown, toPlainText, stats } from '../core/export/markdown.js';
 import { buildEpub } from '../core/export/epub.js';
 import { buildContext } from './services/context.js';
 import { deriveBeats, generateBubble } from './services/generate.js';
-import { ConfigError, ProviderRegistry } from './services/provider-registry.js';
+import { ConfigError, ProviderRegistry, type SecretCodec } from './services/provider-registry.js';
+import { GuardError, assertBodyType, assertLocalRequest, isExempt, pathIds } from './guard.js';
 import { isLoreKind, isLoreTrigger, splitKeys } from '../shared/lore.js';
 import { localSummary, pickDigest, pickStates, pickThreads } from '../core/memory/pick.js';
 import { checkHealth } from '../core/health/check.js';
@@ -73,6 +74,14 @@ export interface AppOptions {
   dataDirInfo?: ResolvedDataDir;
   /** 桌面版给的"重启自己"。没有它，界面只能让人手动重启 */
   onRestart?: () => void;
+  /**
+   * 密钥的加解密后端（桌面版传 safeStorage）。
+   *
+   * 不传就明文存 secrets.json——浏览器开发形态只能这样。
+   * 传了之后写入的是加密文件；用不带编解码器的形态去打开那座库时，
+   * 密钥读不出来但**不会被覆盖**（见 ProviderRegistry.setKey）。
+   */
+  secretCodec?: SecretCodec;
 }
 
 export interface App {
@@ -240,7 +249,7 @@ export function startApp(opts: AppOptions): Promise<App> {
 
   const secretsFile = join(opts.dataDir, 'secrets.json');
   const resolvedFor = (projectId?: string) => resolveSettings(repo.listSettings(db, projectId));
-  const registry = new ProviderRegistry(db, secretsFile);
+  const registry = new ProviderRegistry(db, secretsFile, opts.secretCodec);
 
   /**
    * 解锁令牌。
@@ -1473,6 +1482,7 @@ export function startApp(opts: AppOptions): Promise<App> {
         turnId: turn.id,
         apiKey: now.demo ? null : now.apiKey,
         endpoint: { baseUrl: now.baseUrl, model: now.model },
+        providerId: now.providerId,
         demo: now.demo,
         signal: ctrl.signal,
         demoDelayMs: 12,
@@ -1667,12 +1677,30 @@ export function startApp(opts: AppOptions): Promise<App> {
     const body = await jsonBody(req);
     const baseUrl = String(body.baseUrl ?? '').trim().replace(/\/+$/, '');
     if (!baseUrl) throw new HttpError(400, '接口地址是空的');
-    // 编辑已有提供商时用户不会重打一遍 Key：从库里取，别让"测试"变成"重填"。
-    const key =
-      String(body.apiKey ?? '').trim() ||
-      (body.providerId ? registry.keyOf(String(body.providerId)) : '') ||
-      current().apiKey ||
-      '';
+
+    /**
+     * 已存的 Key 只发给"它本来所属的那个地址"。
+     *
+     * 以前这里是 `body.apiKey || keyOf(providerId) || current().apiKey`：
+     * baseUrl 由请求体随便填，Key 却从库里兜底取——于是任何能向本机发请求的
+     * 网页，只要 POST 一个自己的地址，就能把当前启用提供商的 Key 拿走。
+     * （守卫拦掉了跨站请求，但这是第二道：即使守卫被绕过，Key 也不会外流。）
+     *
+     * 现在：只有 baseUrl 与该提供商已保存的地址一致，才允许用已存的 Key。
+     * 地址对不上就是"用户想试一个新端点"，那他得自己把 Key 填进来。
+     */
+    const norm = (u: string): string => u.trim().replace(/\/+$/, '').toLowerCase();
+    const want = norm(baseUrl);
+    let key = String(body.apiKey ?? '').trim();
+    let keyNote = '';
+    if (!key) {
+      const saved = body.providerId ? registry.get(String(body.providerId)) : null;
+      const active = current();
+      if (saved && norm(saved.baseUrl) === want) key = registry.keyOf(String(body.providerId));
+      else if (norm(active.baseUrl) === want) key = active.apiKey;
+      else keyNote = '这个地址和已保存的不一样，所以没带已存的 Key——要试它请自己填一遍';
+    }
+
     const model = String(body.model ?? '').trim();
     const headers: Record<string, string> = { accept: 'application/json' };
     if (key) headers.authorization = `Bearer ${key}`;
@@ -1703,13 +1731,14 @@ export function startApp(opts: AppOptions): Promise<App> {
           latencyMs: Date.now() - started,
           models: models.sort(),
           message: model && models.length && !models.includes(model) ? `连上了，但列表里没有 ${model}` : '连上了',
+          note: keyNote || undefined,
         });
         return;
       }
 
       // 401 直接报，别再往下试（再发一次也只是再被拒一次）
       if (r.status === 401 || r.status === 403) {
-        sendJson(res, 200, { ok: false, via: 'models', latencyMs: Date.now() - started, models: [], message: describe(r.status, text) });
+        sendJson(res, 200, { ok: false, via: 'models', latencyMs: Date.now() - started, models: [], message: describe(r.status, text), note: keyNote || undefined });
         return;
       }
 
@@ -1720,6 +1749,7 @@ export function startApp(opts: AppOptions): Promise<App> {
           latencyMs: Date.now() - started,
           models: [],
           message: `${describe(r.status, text)}；填上模型名可以再试一次`,
+          note: keyNote || undefined,
         });
         return;
       }
@@ -1737,11 +1767,12 @@ export function startApp(opts: AppOptions): Promise<App> {
         latencyMs: Date.now() - started,
         models: [],
         message: c.ok ? '连上了（用一次极小的对话验的）' : describe(c.status, cText),
+        note: keyNote || undefined,
       });
     } catch (e) {
       const err = e as Error;
       const msg = err.name === 'TimeoutError' ? '15 秒没回应，地址或网络不通' : err.message;
-      sendJson(res, 200, { ok: false, via: 'none', latencyMs: Date.now() - started, models: [], message: msg });
+      sendJson(res, 200, { ok: false, via: 'none', latencyMs: Date.now() - started, models: [], message: msg, note: keyNote || undefined });
     }
   });
 
@@ -1900,6 +1931,7 @@ export function startApp(opts: AppOptions): Promise<App> {
         turnId: turn.id,
         apiKey: now.demo ? null : now.apiKey,
         endpoint: { baseUrl: now.baseUrl, model: now.model },
+        providerId: now.providerId,
         demo: now.demo,
         signal: ctrl.signal,
         demoDelayMs: 0,
@@ -2135,6 +2167,27 @@ export function startApp(opts: AppOptions): Promise<App> {
 
   /* ----------------------------- 静态资源 ----------------------------- */
 
+  /**
+   * 页面 CSP。
+   *
+   * 只在引擎自己发页面时加（生产形态）；开发模式下页面是 Vite 发的，
+   * 它靠内联脚本做 HMR，加了会直接白屏。
+   *
+   * `style-src` 留着 'unsafe-inline'：打包后的样式是运行时插进来的 <style>，
+   * 去掉它界面就没样式了。脚本没有这个豁免——'self' 足够。
+   */
+  const CSP = [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+  ].join('; ');
+
   const serveStatic = (pathname: string, res: ServerResponse): boolean => {
     if (!opts.staticDir) return false;
     const root = resolve(opts.staticDir);
@@ -2142,9 +2195,69 @@ export function startApp(opts: AppOptions): Promise<App> {
     if (!file.startsWith(root)) return false;
     const target = existsSync(file) && statSync(file).isFile() ? file : join(root, 'index.html');
     if (!existsSync(target)) return false;
-    res.writeHead(200, { 'content-type': MIME[extname(target)] ?? 'application/octet-stream' });
+    const type = MIME[extname(target)] ?? 'application/octet-stream';
+    const isHtml = type.startsWith('text/html');
+    res.writeHead(200, {
+      'content-type': type,
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      ...(isHtml ? { 'content-security-policy': CSP } : {}),
+    });
     createReadStream(target).pipe(res);
     return true;
+  };
+
+  /**
+   * 这个 id 属于哪本书。
+   *
+   * 路径里任何一段都可能是资源 id（UUID），所以挨个查：先查作品本身，
+   * 再查"挂在场景/作品下面的东西"。查不到就返回 null——说明这个 id 不是
+   * 资源（是 `api`、`plan` 这种保留字），交给路由自己处理。
+   *
+   * 全部走主键/索引查询，本机 SQLite 上是一次请求几微秒的开销，
+   * 换来的是"新加路由不用记得写 assertUnlocked"。
+   */
+  const ownerOf = (id: string): string | null => {
+    if (!id || id.length > 64) return null;
+    if (repo.getProject(db, id)) return id;
+    const direct = (table: string): string | null =>
+      db.get<{ projectId: string }>(`SELECT projectId FROM ${table} WHERE id = ?`, id)?.projectId ?? null;
+    const viaScene = (table: string): string | null => {
+      const row = db.get<{ sceneId: string }>(`SELECT sceneId FROM ${table} WHERE id = ?`, id);
+      return row ? repo.projectIdOfScene(db, row.sceneId) : null;
+    };
+    return (
+      direct('lore_entries') ??
+      direct('mods') ??
+      direct('snapshots') ??
+      direct('character_states') ??
+      direct('threads') ??
+      direct('summaries') ??
+      repo.projectIdOfScene(db, id) ??
+      repo.projectIdOfChapter(db, id) ??
+      viaScene('blocks') ??
+      viaScene('turns') ??
+      viaScene('versions') ??
+      jobs.get(id)?.projectId ??
+      null
+    );
+  };
+
+  /** 默认上锁：不在豁免清单里的路由，路径与查询串里的 id 都要过锁 */
+  const guardLock = (url: URL, req: IncomingMessage): void => {
+    const method = (req.method ?? 'GET').toUpperCase();
+    if (isExempt(method, url.pathname)) return;
+    const ids = pathIds(url.pathname);
+    for (const key of ['sceneId', 'projectId', 'chapterId', 'turnId']) {
+      const v = url.searchParams.get(key);
+      if (v) ids.push(v);
+    }
+    for (const id of ids) {
+      const pid = ownerOf(id);
+      if (pid && repo.getLock(db, pid) && !unlocked(pid, req)) {
+        throw new HttpError(423, '这本书上着锁，先解锁再打开');
+      }
+    }
   };
 
   const server = createServer(async (req, res) => {
@@ -2156,6 +2269,10 @@ export function startApp(opts: AppOptions): Promise<App> {
         res.end('墨台引擎已启动。界面在开发模式下由 Vite 提供。');
         return;
       }
+      // 三道横切守卫：来源 → 请求体类型 → 锁。都必须在进路由之前过完
+      assertLocalRequest(req);
+      assertBodyType(req);
+      guardLock(url, req);
       for (const r of routes) {
         const match = url.pathname.match(r.pattern);
         if (!match) continue;
@@ -2176,7 +2293,9 @@ export function startApp(opts: AppOptions): Promise<App> {
             ? e.status
             : e instanceof DataDirError
               ? e.status
-              : 500;
+              : e instanceof GuardError
+                ? e.status
+                : 500;
       sendJson(res, status, { error: (e as Error).message });
     }
   });

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { startApp } from '../server/app.js';
@@ -43,6 +43,22 @@ function smoke(text: string) {
   }
 }
 
+/**
+ * 密钥交给系统的钥匙串。
+ *
+ * 引擎是**在这个进程里**起的（不是子进程），所以 safeStorage 直接可用：
+ * Windows 上是 DPAPI，密文绑定"当前用户 + 这台机器"——拷走 secrets.json
+ * 到别的机器上解不开，别的用户登录也解不开。
+ *
+ * `available()` 每次都现问：它可能在运行时变化（比如系统钥匙串被锁）。
+ * 解不开就不写加密文件，退回明文——宁可弱一点，也不能把 Key 弄丢。
+ */
+const secretCodec = {
+  available: () => safeStorage.isEncryptionAvailable(),
+  encrypt: (plain: string) => safeStorage.encryptString(plain).toString('base64'),
+  decrypt: (cipher: string) => safeStorage.decryptString(Buffer.from(cipher, 'base64')),
+};
+
 async function main() {
   const staticDir = join(app.getAppPath(), 'dist', 'renderer');
   const preload = join(app.getAppPath(), 'dist', 'electron', 'preload.cjs');
@@ -52,6 +68,7 @@ async function main() {
     port: PORT,
     staticDir: existsSync(join(staticDir, 'index.html')) ? staticDir : undefined,
     dataDirInfo: resolved,
+    secretCodec,
     /** 换完位置点"立即重启"：桌面版是唯一能自己重来的形态 */
     onRestart: () => {
       app.relaunch();

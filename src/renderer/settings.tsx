@@ -800,6 +800,12 @@ export function SettingsDialog(props: {
 
                   {!prov && !provErr && <div className="set-hint">正在读提供商…</div>}
                   {provErr && <div className="notice bad">{provErr}</div>}
+                  {prov?.secrets === 'locked' && (
+                    <div className="notice bad">
+                      这座库的密钥是加密存的，而当前形态（浏览器 / 开发模式）解不开。Key 没有丢，
+                      用桌面版打开就能看到；在这里改 Key 会被拒绝，以免覆盖掉原来那份。
+                    </div>
+                  )}
                   {prov?.issues.map((i) => (
                     <div key={i} className="notice">
                       {i}

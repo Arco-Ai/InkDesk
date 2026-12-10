@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Project, ProjectCard, Strength, Turn, Beat } from '../shared/types.js';
 import type { SettingSpec } from '../shared/settings.js';
 import type { TurnEvent } from '../shared/events.js';
-import { api, streamGenerate, type MemoryPayload, type PipelinePayload, type ScenePayload, type SettingsPayload, type SnapshotMeta, type TreeChapter } from './api.js';
+import { api, setActiveProject, streamGenerate, type MemoryPayload, type PipelinePayload, type ScenePayload, type SettingsPayload, type SnapshotMeta, type TreeChapter } from './api.js';
 import { BubbleCard, Composer, LeftRail, PageFooter, RightPanel, SelectionGrab, StreamingCard, TopBar } from './ui.js';
 import { HomePage } from './home.js';
 import { PromptDialog, type PromptSpec } from './dialogs.js';
@@ -53,6 +53,11 @@ export function App() {
   /** 书架 与 写作台 是两个页面：书架是客户端的第一屏，写作台是打开一本书之后 */
   const [route, setRoute] = useState<'shelf' | 'work'>('shelf');
   const [projectId, setProjectId] = useState<string | null>(null);
+
+  // 回到书架就不再有"当前这本书"：清掉，免得书架上的操作带着上一本书的令牌
+  useEffect(() => {
+    if (route === 'shelf') setActiveProject('');
+  }, [route]);
   const [tree, setTree] = useState<{ project: Project; chapters: TreeChapter[] } | null>(null);
   const [sceneId, setSceneId] = useState<string | null>(null);
   const [scene, setScene] = useState<ScenePayload | null>(null);
@@ -398,6 +403,9 @@ export function App() {
 
   const openProject = useCallback(
     async (pid: string) => {
+      // 服务端默认上锁：之后所有碰内容的请求都要带令牌，而多数 api 方法只知道
+      // sceneId / blockId。所以先把"当前是哪本书"记下，req() 会自动带上
+      setActiveProject(pid);
       try {
         const t = await api.tree(pid);
         setTree(t);

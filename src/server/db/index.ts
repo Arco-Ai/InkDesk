@@ -81,6 +81,27 @@ export function openDb(file: string): Db {
   return db;
 }
 
+/**
+ * 把 WAL 里的内容落回主库文件。
+ *
+ * 库是 WAL 模式：最近的写入先躺在 `inkdesk.db-wal` 里，主文件可能落后好几分钟。
+ * 而备份是 `copyFileSync(db.file)` —— 只拷主文件。没落回去的那部分**不会进备份**，
+ * 迁移前备份和退出备份都是这样，于是"出了问题按备份恢复"会悄悄丢掉最近写的内容。
+ *
+ * TRUNCATE 会把 wal 文件清空，所以复制出来的那个文件自己就是完整的一份，
+ * 恢复时不需要再配一个 -wal。
+ *
+ * 失败就返回 false，不抛：备份不该因为 checkpoint 失败而挡住启动或退出。
+ */
+function checkpoint(db: Db): boolean {
+  try {
+    db.sql.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export interface MigrateResult {
   from: number;
   to: number;
@@ -105,6 +126,7 @@ export function migrate(db: Db, opts: { backupDir?: string; keep?: number } = {}
     mkdirSync(opts.backupDir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     backup = join(opts.backupDir, `${stamp}-before-v${pending[pending.length - 1].version}.db`);
+    checkpoint(db); // 先把 WAL 落回主文件，否则备份里缺最近写的内容
     copyFileSync(db.file, backup);
     pruneBackups(opts.backupDir, opts.keep ?? 20);
   }
@@ -145,6 +167,7 @@ export function snapshotNow(db: Db, dir: string, tag = 'exit'): string {
   mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const dest = join(dir, `${stamp}-${tag}.db`);
+  checkpoint(db); // 同上：不落 WAL 的话，这份备份会缺最近写的内容
   copyFileSync(db.file, dest);
   pruneBackups(dir, 20);
   return dest;

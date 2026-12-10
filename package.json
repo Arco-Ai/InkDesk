@@ -5,6 +5,9 @@
   "description": "墨台 InkDesk — 本地优先的长篇小说写作客户端",
   "type": "module",
   "main": "dist/electron/main.cjs",
+  "engines": {
+    "node": ">=22.5.0"
+  },
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:engine": "tsx src/server/index.ts",

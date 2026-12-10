@@ -39,6 +39,26 @@ interface Secrets {
   providers?: Record<string, string>;
 }
 
+/**
+ * 密钥的加解密后端。
+ *
+ * 桌面版由 Electron 的 safeStorage 提供（Windows 上是 DPAPI，密钥绑定当前用户、
+ * 当前机器）；浏览器开发形态没有，就退回明文——所以这是个可选注入的能力，
+ * 注册表不能假设它一定在。
+ */
+export interface SecretCodec {
+  /** 这台机器现在能不能加密 */
+  available(): boolean;
+  encrypt(plain: string): string;
+  decrypt(cipher: string): string;
+}
+
+/** 文件里两种形态：明文（历史）与加密（新）。靠 v 字段区分，读的时候都认 */
+type SecretsFile = Secrets | { v: 2; enc: string };
+
+/** 密钥文件现在的状态，界面要照着说人话 */
+export type SecretsState = 'none' | 'plain' | 'encrypted' | 'locked';
+
 /** 校验失败要能带出 400/404/409，让路由层原样回给界面 */
 export class ConfigError extends Error {
   constructor(
@@ -76,24 +96,76 @@ export class ProviderRegistry {
   constructor(
     private readonly db: Db,
     private readonly secretsFile: string,
+    /** 桌面版注入 safeStorage；没有就明文存（浏览器开发形态） */
+    private readonly codec?: SecretCodec,
   ) {}
+
+  /** 读到了加密文件但本进程解不开。置位之后一律拒绝写，避免覆盖掉真 Key */
+  private locked = false;
 
   /* ------------------------------ 密钥 ------------------------------ */
 
+  private canEncrypt(): boolean {
+    try {
+      return this.codec?.available() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 读密钥。
+   *
+   * 三种情况：
+   * - 明文（历史文件）：照读，下次写入时顺手升级成加密
+   * - 加密且本进程能解：解出来
+   * - 加密但本进程解不了（比如用浏览器形态打开桌面版存过的库）：
+   *   **返回空并标记 locked**。不能当成"没配 Key"悄悄处理——
+   *   那会让人以为 Key 丢了，重新填一遍又覆盖掉原来那份。
+   */
   private readSecrets(): Secrets {
     if (!existsSync(this.secretsFile)) return {};
+    let parsed: SecretsFile;
     try {
-      return JSON.parse(readFileSync(this.secretsFile, 'utf8')) as Secrets;
+      parsed = JSON.parse(readFileSync(this.secretsFile, 'utf8')) as SecretsFile;
     } catch {
       // 坏文件不该让设置页打不开：当成"还没存过"
       return {};
+    }
+    if (parsed && typeof parsed === 'object' && 'enc' in parsed && parsed.v === 2) {
+      if (!this.codec) {
+        this.locked = true;
+        return {};
+      }
+      try {
+        return JSON.parse(this.codec.decrypt(parsed.enc)) as Secrets;
+      } catch {
+        this.locked = true;
+        return {};
+      }
+    }
+    return parsed as Secrets;
+  }
+
+  /** 密钥文件现在的状态：界面据此决定要不要提示"用桌面版打开" */
+  secretsState(): SecretsState {
+    if (!existsSync(this.secretsFile)) return 'none';
+    if (this.locked) return 'locked';
+    try {
+      const parsed = JSON.parse(readFileSync(this.secretsFile, 'utf8')) as SecretsFile;
+      return parsed && typeof parsed === 'object' && 'enc' in parsed ? 'encrypted' : 'plain';
+    } catch {
+      return 'none';
     }
   }
 
   /** 先写临时文件再改名：写到一半断电，宁可丢这次改动，也不要留下半个 JSON */
   private writeSecrets(s: Secrets): void {
     const tmp = join(dirname(this.secretsFile), `.secrets-${process.pid}.tmp`);
-    writeFileSync(tmp, JSON.stringify(s, null, 2), 'utf8');
+    const body: SecretsFile = this.canEncrypt()
+      ? { v: 2, enc: this.codec!.encrypt(JSON.stringify(s)) }
+      : s;
+    writeFileSync(tmp, JSON.stringify(body, null, 2), 'utf8');
     renameSync(tmp, this.secretsFile);
   }
 
@@ -103,6 +175,10 @@ export class ProviderRegistry {
 
   setKey(id: string, apiKey: string): void {
     const s = this.readSecrets();
+    // 加密文件在解不开的形态下**绝不能写**：读出来是空的，一写就把真 Key 覆盖没了
+    if (this.locked) {
+      throw new ConfigError('密钥是加密存的，这个形态解不开——请用桌面版打开再改 Key', 409);
+    }
     const map = { ...(s.providers ?? {}) };
     if (apiKey) map[id] = apiKey;
     else delete map[id];

@@ -54,6 +54,8 @@ export interface AgentEndpoint {
   apiKey: string;
   /** 没配 Key：能走演示文本的都走演示，编不出来的就留空并说明 */
   demo: boolean;
+  /** 只用来查单价；不传就按模型名查 */
+  providerId?: string;
 }
 
 export interface AgentDeps {
@@ -346,6 +348,7 @@ async function runDraft(
     turnId: input.turnId,
     apiKey: ep.demo ? null : ep.apiKey,
     endpoint: { baseUrl: ep.baseUrl, model: ep.model },
+    providerId: ep.providerId,
     demo: ep.demo,
     signal: deps.signal,
     demoDelayMs: 0,

@@ -801,14 +801,42 @@ export function sumInvocationForTurn(db: Db, turnId: string): { prompt: number; 
   return { prompt: r?.p ?? 0, completion: r?.c ?? 0, cost: r?.cost ?? 0 };
 }
 
-export function priceOf(db: Db, provider: string, model: string) {
+export interface PriceRow {
+  inputPerM: number;
+  outputPerM: number;
+  cachedInputPerM: number;
+  currency: string;
+  fxRate: number;
+}
+
+export function priceOf(db: Db, provider: string, model: string): PriceRow {
   return (
-    db.get<{ inputPerM: number; outputPerM: number; cachedInputPerM: number; currency: string; fxRate: number }>(
+    db.get<PriceRow>(
       'SELECT inputPerM, outputPerM, cachedInputPerM, currency, fxRate FROM pricing WHERE provider = ? AND model = ?',
       provider,
       model,
     ) ?? { inputPerM: 0, outputPerM: 0, cachedInputPerM: 0, currency: 'CNY', fxRate: 1 }
   );
+}
+
+/**
+ * 按模型名查单价，查不到就返回 null。
+ *
+ * 生成时拿不到"这一轮用的是哪个提供商"——turn 里只存了模型名，所以调用方
+ * 以前写死 `priceOf(db, 'deepseek', model)`：换用别家模型时查不到行，单价全 0，
+ * 界面上于是显示"¥0.0000"。那看着像免费，其实是**没算**。
+ *
+ * 现在先按（提供商 + 模型）精确查，没有再退到"任何提供商只要模型名对得上"。
+ * 返回 null 而不是一串 0，是为了让调用方能说出一句"没配单价"，
+ * 而不是默默把 0 当成真价格。
+ */
+export function priceOfModel(db: Db, model: string, provider?: string): PriceRow | null {
+  const cols = 'inputPerM, outputPerM, cachedInputPerM, currency, fxRate';
+  if (provider) {
+    const exact = db.get<PriceRow>(`SELECT ${cols} FROM pricing WHERE provider = ? AND model = ?`, provider, model);
+    if (exact) return exact;
+  }
+  return db.get<PriceRow>(`SELECT ${cols} FROM pricing WHERE model = ? LIMIT 1`, model) ?? null;
 }
 
 /* ------------------------------- 导出用的整树 ------------------------------- */

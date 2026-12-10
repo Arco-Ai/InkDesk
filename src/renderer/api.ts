@@ -177,6 +177,8 @@ export interface ProvidersPayload {
   model: string;
   demo: boolean;
   issues: string[];
+  /** 密钥文件的状态：加密 / 明文 / 解不开（用错形态打开了一座加密过的库） */
+  secrets?: 'none' | 'plain' | 'encrypted' | 'locked';
 }
 
 /**
@@ -187,8 +189,23 @@ export interface ProvidersPayload {
  */
 const unlockTokens = new Map<string, string>();
 
-const unlockHeaders = (projectId: string): Record<string, string> => {
-  const t = unlockTokens.get(projectId);
+/**
+ * 当前打开的是哪本书。
+ *
+ * 服务端改成"默认上锁"之后，**每一条**碰到内容的请求都要带令牌。
+ * 而 api 里有四十来个方法只拿到 sceneId / chapterId / blockId / turnId，
+ * 压根不知道项目 id——让它们各自去参数里补一遍，漏一个就是"解锁了还是 423"。
+ *
+ * 写作台同一时刻只开一本书，所以记一个"当前作品"就够了：
+ * `req()` 默认按它带令牌，显式传了 projectId 的仍然以显式的为准。
+ */
+let activeProjectId = '';
+export const setActiveProject = (projectId: string): void => {
+  activeProjectId = projectId;
+};
+
+const unlockHeaders = (projectId?: string): Record<string, string> => {
+  const t = unlockTokens.get(projectId || activeProjectId);
   return t ? { 'x-unlock': t } : {};
 };
 
@@ -197,7 +214,7 @@ export const hasUnlock = (projectId: string): boolean => unlockTokens.has(projec
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
     ...init,
-    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+    headers: { 'content-type': 'application/json', ...unlockHeaders(), ...(init?.headers ?? {}) },
   });
   const text = await res.text();
   let body: unknown = text;
@@ -606,7 +623,7 @@ export async function streamGenerate(
 ): Promise<void> {
   const res = await fetch(`/api/turns/${turnId}/generate`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...unlockHeaders(projectId) },
     body: JSON.stringify({ projectId }),
     signal,
   });
