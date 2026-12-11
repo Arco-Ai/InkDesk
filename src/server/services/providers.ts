@@ -21,6 +21,64 @@ export interface CompletionOpts {
   topP?: number;
   maxTokens?: number;
   signal?: AbortSignal;
+  /** 一次性调用的绝对上限，默认 120s。测试里调小，好把"卡住"验出来 */
+  timeoutMs?: number;
+  /** 流式调用的空闲上限：多久没有新块算卡住，默认 60s */
+  idleTimeoutMs?: number;
+}
+
+/**
+ * 一次性调用的上限：划词改写、批量改写、审稿、拆场都走这条。
+ *
+ * 没有它的时候，上游只要不回话，这个请求就永远挂着：界面上的"处理中"永远转，
+ * 关掉页面也不停——因为 Node 这边的 promise 没有任何人会去中止它。
+ */
+const ONCE_TIMEOUT_MS = 120_000;
+
+/**
+ * 流式的空闲上限，不是总时长。
+ *
+ * 正常写完三千字要几分钟，按总时长卡会把正常的长活砍掉；要挡的是"上游不说话"，
+ * 那种情况下一块都不会来，计时器就会到点。每收到一块就重置。
+ */
+const STREAM_IDLE_MS = 60_000;
+
+/**
+ * 把外部 signal 与内部超时合流成一个开关。
+ *
+ * 为什么不能只用外部的：调用的发起方（路由）不知道上游会不会卡住。
+ * 为什么不能只用超时：人关掉页面时要立刻停，不必等到超时到点。
+ */
+function bridgeAbort(signal: AbortSignal | undefined): {
+  ctrl: AbortController;
+  /** 超时到了没有——用来区分"我掐的"和"人关掉的" */
+  timedOut: () => boolean;
+  /** 超时到点时由计时器调用 */
+  trip: () => void;
+  dispose: () => void;
+} {
+  const ctrl = new AbortController();
+  let fired = false;
+  const onOuter = (): void => ctrl.abort();
+  if (signal?.aborted) ctrl.abort();
+  else signal?.addEventListener('abort', onOuter, { once: true });
+  return {
+    ctrl,
+    timedOut: () => fired,
+    trip: () => {
+      fired = true;
+      ctrl.abort();
+    },
+    dispose: () => signal?.removeEventListener('abort', onOuter),
+  };
+}
+
+/** 定时器不该把进程拴住 */
+function arm(timer: NodeJS.Timeout | null, ms: number, fn: () => void): NodeJS.Timeout {
+  if (timer) clearTimeout(timer);
+  const t = setTimeout(fn, ms);
+  t.unref?.();
+  return t;
 }
 
 export interface Usage {
@@ -78,6 +136,16 @@ function readUsage(u: unknown, fallbackFinish: string): Usage {
 /** 流式调用：逐块吐文本，最后吐一次 usage */
 export async function* streamChat(opts: CompletionOpts): AsyncGenerator<StreamChunk> {
   const url = `${opts.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  const idleMs = opts.idleTimeoutMs ?? STREAM_IDLE_MS;
+  const link = bridgeAbort(opts.signal);
+  let timer: NodeJS.Timeout | null = null;
+  const reset = (): void => {
+    timer = arm(timer, idleMs, link.trip);
+  };
+  const idleError = (): ProviderError =>
+    new ProviderError(`上游 ${Math.round(idleMs / 1000)} 秒没有任何响应，已中止`, 0, true);
+  reset();
+
   let res: Response;
   try {
     res = await fetch(url, {
@@ -96,9 +164,12 @@ export async function* streamChat(opts: CompletionOpts): AsyncGenerator<StreamCh
         // 让上游在流的最后带上 usage；没有它就只能靠估算，预算条会一直不准
         stream_options: { include_usage: true },
       }),
-      signal: opts.signal,
+      signal: link.ctrl.signal,
     });
   } catch (e) {
+    if (timer) clearTimeout(timer);
+    link.dispose();
+    if (link.timedOut()) throw idleError();
     if ((e as Error).name === 'AbortError') throw e;
     throw new ProviderError(
       `连不上 ${opts.baseUrl}：${(e as Error).message}。检查网络或接口地址`,
@@ -108,6 +179,9 @@ export async function* streamChat(opts: CompletionOpts): AsyncGenerator<StreamCh
   }
 
   if (!res.ok || !res.body) {
+    if (timer) clearTimeout(timer);
+    link.dispose();
+    if (link.timedOut()) throw idleError();
     const body = await res.text().catch(() => '');
     throw classify(res.status, body);
   }
@@ -122,7 +196,13 @@ export async function* streamChat(opts: CompletionOpts): AsyncGenerator<StreamCh
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      // 收到东西就重置：计时器量的是"沉默多久"，不是"一共用了多久"
+      reset();
       buf += decoder.decode(value, { stream: true });
+
+      // 上游可能用 \r\n 分隔事件。先规整再切，否则这类上游一块都出不来——
+      // 表现是"连上了、也有响应，但正文一直是空的"，最难查的一种。
+      buf = buf.replace(/\r\n?/g, '\n');
 
       // SSE 以空行分隔事件；不按块边界切会解析出半个 JSON
       let idx = buf.indexOf('\n\n');
@@ -154,7 +234,12 @@ export async function* streamChat(opts: CompletionOpts): AsyncGenerator<StreamCh
         }
       }
     }
+  } catch (e) {
+    if (link.timedOut()) throw idleError();
+    throw e;
   } finally {
+    if (timer) clearTimeout(timer);
+    link.dispose();
     reader.releaseLock();
   }
 
@@ -165,32 +250,49 @@ export async function* streamChat(opts: CompletionOpts): AsyncGenerator<StreamCh
 /** 一次性调用（要点解析用：要的是结构化结果，不要流） */
 export async function chatOnce(opts: CompletionOpts): Promise<{ text: string; usage: Usage }> {
   const url = `${opts.baseUrl.replace(/\/+$/, '')}/chat/completions`;
-  let res: Response;
+  const ms = opts.timeoutMs ?? ONCE_TIMEOUT_MS;
+  const link = bridgeAbort(opts.signal);
+  // 计时器盖到整段结束（含读 JSON），不是只盖到响应头：卡在正文上的上游一样会一直挂
+  const timer = arm(null, ms, link.trip);
+  const timeout = (): ProviderError => new ProviderError(`上游 ${Math.round(ms / 1000)} 秒没有响应，已中止`, 0, true);
   try {
-    res = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.apiKey}` },
-      body: JSON.stringify({
-        model: opts.model,
-        messages: opts.messages,
-        temperature: opts.temperature ?? 0.3,
-        top_p: opts.topP,
-        max_tokens: opts.maxTokens ?? 800,
-        stream: false,
-      }),
-      signal: opts.signal,
-    });
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.apiKey}` },
+        body: JSON.stringify({
+          model: opts.model,
+          messages: opts.messages,
+          temperature: opts.temperature ?? 0.3,
+          top_p: opts.topP,
+          max_tokens: opts.maxTokens ?? 800,
+          stream: false,
+        }),
+        signal: link.ctrl.signal,
+      });
+    } catch (e) {
+      if (link.timedOut()) throw timeout();
+      if ((e as Error).name === 'AbortError') throw e;
+      throw new ProviderError(`连不上 ${opts.baseUrl}：${(e as Error).message}`, 0, true);
+    }
+    if (!res.ok) {
+      if (link.timedOut()) throw timeout();
+      throw classify(res.status, await res.text().catch(() => ''));
+    }
+    const json = (await res.json()) as {
+      choices?: { message?: { content?: string }; finish_reason?: string }[];
+      usage?: unknown;
+    };
+    return {
+      text: json.choices?.[0]?.message?.content ?? '',
+      usage: readUsage(json.usage, json.choices?.[0]?.finish_reason ?? 'stop'),
+    };
   } catch (e) {
-    if ((e as Error).name === 'AbortError') throw e;
-    throw new ProviderError(`连不上 ${opts.baseUrl}：${(e as Error).message}`, 0, true);
+    if (link.timedOut() && (e as Error).name === 'AbortError') throw timeout();
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    link.dispose();
   }
-  if (!res.ok) throw classify(res.status, await res.text().catch(() => ''));
-  const json = (await res.json()) as {
-    choices?: { message?: { content?: string }; finish_reason?: string }[];
-    usage?: unknown;
-  };
-  return {
-    text: json.choices?.[0]?.message?.content ?? '',
-    usage: readUsage(json.usage, json.choices?.[0]?.finish_reason ?? 'stop'),
-  };
 }

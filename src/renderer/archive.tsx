@@ -182,7 +182,8 @@ export function TrashDialog(props: {
   busy: boolean;
   onClose: () => void;
   onRestore: (id: string) => void;
-  onPurge: (id: string, title: string) => void;
+  /** locked 决定要不要先问口令：锁不会因为书进了回收站就消失 */
+  onPurge: (id: string, title: string, locked: boolean) => void;
 }) {
   const [purgeId, setPurgeId] = useState<string | null>(null);
   return (
@@ -214,7 +215,7 @@ export function TrashDialog(props: {
                       className="primary archive-btn danger"
                       disabled={props.busy}
                       onClick={() => {
-                        props.onPurge(p.id, p.title);
+                        props.onPurge(p.id, p.title, Boolean(p.locked));
                         setPurgeId(null);
                       }}
                     >

@@ -5809,6 +5809,49 @@ input[type='radio'] {
   border-left-color: var(--danger);
 }
 
+/* ------------------------------ 设置面板 ------------------------------ */
+
+/*
+ * 设置面板不是 .dialog：它自己一套壳（.set-panel / .set-side / .set-block），
+ * 所以上面给 .dialog 那一段完全没盖到它——打开设置会突然回到旧的柔和风格。
+ * 这里补齐，但比外面克制：块与块之间只描边、不叠硬阴影，否则整页像贴了一墙卡片。
+ */
+.set-panel {
+  background: #ffffff;
+  border: var(--edge) solid var(--frame);
+  border-radius: 12px;
+  box-shadow: 6px 6px 0 var(--frame);
+}
+.set-side {
+  background: var(--paper-2);
+  border-right: var(--edge) solid var(--frame);
+}
+.set-nav.on {
+  /* 选中用黑块：专色留给「这本书」，面板里不该跟着书变色 */
+  background: var(--frame);
+  color: #ffffff;
+}
+.set-nav:hover {
+  background: #ffffff;
+}
+.set-head {
+  border-bottom: var(--edge) solid var(--frame);
+}
+.set-block {
+  background: #ffffff;
+  border: var(--edge) solid var(--frame);
+  border-radius: 8px;
+}
+.set-input,
+.set-area {
+  border: var(--edge) solid var(--frame);
+}
+.set-input:focus,
+.set-area:focus {
+  border-color: var(--frame);
+  box-shadow: 3px 3px 0 var(--accent);
+}
+
 @media (max-width: 900px) {
   .cell.w6,
   .cell.w3 {

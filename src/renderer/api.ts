@@ -381,7 +381,17 @@ export const api = {
   /* ------------------------------ 回收站 ------------------------------ */
   trash: () => req<{ projects: (ProjectCard & { deletedAt: number })[] }>('/api/trash'),
   restoreTrash: (id: string) => req<{ project: Project }>(`/api/trash/${id}/restore`, { method: 'POST', body: '{}' }),
-  purgeTrash: (id: string) => req<{ ok: boolean }>(`/api/trash/${id}`, { method: 'DELETE' }),
+  /**
+   * 彻底删除。
+   *
+   * 上锁的书要口令：DELETE 也可以带请求体，把口令放在 body 里而不是 URL 里——
+   * URL 会进日志、进历史记录，口令不该走那条路。
+   */
+  purgeTrash: (id: string, password?: string) =>
+    req<{ ok: boolean }>(`/api/trash/${id}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ password: password ?? '' }),
+    }),
   storage: () => req<{ dirs: { name: string; bytes: number }[]; total: number }>('/api/storage'),
 
   /* ------------------------------ 拆场（M2.5） ------------------------------ */

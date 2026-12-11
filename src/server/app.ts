@@ -305,6 +305,23 @@ export function startApp(opts: AppOptions): Promise<App> {
     limiter.ok(projectId);
   };
 
+  /**
+   * 「人还在不在」的开关。
+   *
+   * 看 res 而不是 req：请求体早就读完了，req 的 close 在请求正常结束时也会来一次，
+   * 拿它当中止信号就会出现「刚读完 body 就把自己的活掐了」。
+   * 只有 res 还没写完就被关，才说明人真的走了（关页面、切书、退出）。
+   *
+   * 接上它的用处：批量改写不再一段一段烧额度、生成中的请求会立刻停、上游卡住时有超时兜底。
+   */
+  const clientGone = (res: ServerResponse): AbortController => {
+    const ctrl = new AbortController();
+    res.on('close', () => {
+      if (!res.writableEnded) ctrl.abort();
+    });
+    return ctrl;
+  };
+
   // 空库（含从 M0 升级上来的）把旧的单套配置搬成一个内置提供商。
   // 不做这一步，升级后界面是一片空的提供商列表，而配置其实还在 settings 里躺着。
   {
@@ -355,11 +372,21 @@ export function startApp(opts: AppOptions): Promise<App> {
     sendJson(res, 200, { ok: true, schemaVersion: SCHEMA_VERSION, dataDir: opts.dataDir });
   });
 
+  /**
+   * 上锁的书在书架上给什么。
+   *
+   * 标题和封面照给——否则书架上那本书连个解锁入口都没有。
+   * 简介不给：它是作者写的内容，和正文同级，不是"这本书存在"这种元信息。
+   * 只在出口抹，库里存的还是原文——抹在数据层的话，解锁之后还得写回去。
+   */
+  const publicCard = <T extends { id: string; synopsis: string }>(p: T): T =>
+    repo.getLock(db, p.id) ? { ...p, synopsis: '' } : p;
+
   route('GET', /^\/api\/bootstrap$/, (_m, _req, res) => {
     // 书架上那个状态点问的是"现在真能生成吗"，所以要看激活端点而不是某个全局 Key
     const now = current();
     sendJson(res, 200, {
-      projects: repo.listProjectCards(db),
+      projects: repo.listProjectCards(db).map(publicCard),
       hasKey: !now.demo,
       provider: now.provider
         ? { id: now.provider.id, name: now.provider.name, model: now.model }
@@ -505,7 +532,7 @@ export function startApp(opts: AppOptions): Promise<App> {
   /* ------------------------------ 回收站 ------------------------------ */
 
   route('GET', /^\/api\/trash$/, (_m, _req, res) => {
-    sendJson(res, 200, { projects: repo.listDeletedProjectCards(db) });
+    sendJson(res, 200, { projects: repo.listDeletedProjectCards(db).map(publicCard) });
   });
 
   route('POST', /^\/api\/trash\/([^/]+)\/restore$/, (m, _req, res) => {
@@ -515,9 +542,20 @@ export function startApp(opts: AppOptions): Promise<App> {
     sendJson(res, 200, { project: repo.getProject(db, project.id) });
   });
 
-  route('DELETE', /^\/api\/trash\/([^/]+)$/, (m, _req, res) => {
+  /**
+   * 彻底删除：从库里真的抹掉，不可恢复。
+   *
+   * 上着锁的书要口令。锁存在书本身那三列上，书进了回收站锁并没有跟着消失；
+   * 「删到回收站要口令、从回收站彻底删不要」等于给锁留了一道后门——
+   * 而彻底删除恰恰是唯一不可逆的那一步。
+   */
+  route('DELETE', /^\/api\/trash\/([^/]+)$/, async (m, req, res) => {
     const project = repo.getProject(db, m[1]);
     if (!project || project.deletedAt === null) throw new HttpError(404, '回收站里没有这本');
+    if (repo.getLock(db, project.id)) {
+      const body = await jsonBody(req);
+      checkPassword(project.id, String(body.password ?? ''));
+    }
     repo.purgeProject(db, project.id);
     sendJson(res, 200, { ok: true });
   });
@@ -822,7 +860,7 @@ export function startApp(opts: AppOptions): Promise<App> {
           ],
           temperature: 0.5,
           maxTokens: Math.min(4000, Math.max(600, text.length * 4)),
-          signal: new AbortController().signal,
+          signal: clientGone(res).signal,
         });
         after = cleanRewriteOutput(r.text);
         if (after) by = 'model';
@@ -897,7 +935,14 @@ export function startApp(opts: AppOptions): Promise<App> {
     const project = repo.getProject(db, projectId);
 
     const proposals: Record<string, unknown>[] = [];
+    const ctrl = clientGone(res);
+    let stopped = false;
     for (const b of targets) {
+      // 人走了就别再一段一段烧额度：这里最多 12 次调用，每次都是真金白银
+      if (ctrl.signal.aborted) {
+        stopped = true;
+        break;
+      }
       let after = '';
       let by: 'model' | 'local' = 'local';
       let note = '';
@@ -915,7 +960,7 @@ export function startApp(opts: AppOptions): Promise<App> {
             ],
             temperature: 0.5,
             maxTokens: Math.min(4000, Math.max(600, b.text.length * 4)),
-            signal: new AbortController().signal,
+            signal: ctrl.signal,
           });
           after = cleanRewriteOutput(r.text);
           if (after) by = 'model';
@@ -944,6 +989,7 @@ export function startApp(opts: AppOptions): Promise<App> {
     sendJson(res, 200, {
       proposals,
       skipped: Math.max(0, blocks.length - targets.length),
+      stopped,
       by: proposals.some((p) => p.by === 'model') ? 'model' : 'local',
     });
   });
@@ -981,7 +1027,7 @@ export function startApp(opts: AppOptions): Promise<App> {
           ],
           temperature: 0.3,
           maxTokens: 1600,
-          signal: new AbortController().signal,
+          signal: clientGone(res).signal,
         });
         issues = parseReview(r.text, blocks);
         if (issues.length) by = 'model';
@@ -1016,7 +1062,10 @@ export function startApp(opts: AppOptions): Promise<App> {
     const count = Math.max(0, Math.min(12, Number(body.count) || 0));
     const wordsPerScene = Number(body.wordsPerScene) || 0;
 
-    const ep = current();
+    // 「按书切换提供商」在这条路上也得生效：以前这里取的是全局作用域，
+    // 本书指定了别的端点，拆场却还在用全局那一个。
+    const projectId = repo.projectIdOfChapter(db, chapter.id) ?? '';
+    const ep = current(projectId || undefined);
     let raw = '';
     let modelError: string | undefined;
     if (ep.apiKey) {
@@ -1032,7 +1081,7 @@ export function startApp(opts: AppOptions): Promise<App> {
           ],
           temperature: 0.4,
           maxTokens: 900,
-          signal: new AbortController().signal,
+          signal: clientGone(res).signal,
         });
         raw = r.text;
       } catch (e) {
@@ -1386,7 +1435,7 @@ export function startApp(opts: AppOptions): Promise<App> {
     const segments = (segmentsRaw >= 3 ? 3 : segmentsRaw >= 2 ? 2 : 1) as 1 | 2 | 3;
 
     const turnId = crypto.randomUUID();
-    const ctrl = new AbortController();
+    const ctrl = clientGone(res);
     const derived = await deriveBeats({
       brief,
       mode,
@@ -1470,8 +1519,7 @@ export function startApp(opts: AppOptions): Promise<App> {
       'x-accel-buffering': 'no',
     });
 
-    const ctrl = new AbortController();
-    req.on('close', () => ctrl.abort());
+    const ctrl = clientGone(res);
 
     const now = current(projectId);
     try {
@@ -1786,6 +1834,9 @@ export function startApp(opts: AppOptions): Promise<App> {
     if (!sceneId) throw new HttpError(400, '需要 sceneId');
     const scene = repo.getScene(db, sceneId);
     if (!scene) throw new HttpError(404, '场景不存在');
+    // 这条要自己补锁：它走 query 而不是路径，分发处反查不到归属作品。
+    // 而它吐的是完整的 system + user，等于把正文和记忆摊开——最不该漏的一条。
+    assertUnlocked(repo.projectIdOfScene(db, sceneId) ?? '', req);
     const turn = turnId ? repo.getTurn(db, turnId) : repo.listTurns(db, sceneId).slice(-1)[0];
     if (!turn) throw new HttpError(404, '还没有任何一轮，先写一句概要');
 
@@ -1890,8 +1941,7 @@ export function startApp(opts: AppOptions): Promise<App> {
     if (cast.length < 2) throw new HttpError(400, '至少两个角色才叫同台');
     const targetWords = Math.max(200, Math.min(2000, Number(body.targetWords) || 800));
 
-    const ctrl = new AbortController();
-    req.on('close', () => ctrl.abort());
+    const ctrl = clientGone(res);
     const now = current(projectId);
 
     const derived = await deriveBeats({

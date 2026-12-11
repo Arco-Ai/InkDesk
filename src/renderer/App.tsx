@@ -129,6 +129,9 @@ export function App() {
   const [trashOpen, setTrashOpen] = useState(false);
   const [trashList, setTrashList] = useState<(ProjectCard & { deletedAt: number })[]>([]);
   const [trashBusy, setTrashBusy] = useState(false);
+  /** 彻底删除一本上锁的书：先问口令 */
+  const [purgeAsk, setPurgeAsk] = useState<{ id: string; title: string } | null>(null);
+  const [purgeErr, setPurgeErr] = useState('');
 
   /** 批量改写：整章逐段出提案 */
   const [batchOpen, setBatchOpen] = useState(false);
@@ -1074,18 +1077,37 @@ export function App() {
     }
   };
 
-  const purgeTrash = async (id: string, title: string) => {
+  const purgeTrash = async (id: string, title: string, password?: string) => {
     setTrashBusy(true);
     try {
-      await api.purgeTrash(id);
+      await api.purgeTrash(id, password);
       const list = await api.trash();
       setTrashList(list.projects);
+      setPurgeAsk(null);
+      setPurgeErr('');
       notify(`《${title}》已彻底删除`);
     } catch (e) {
-      notify(`删不掉：${(e as Error).message}`);
+      // 开着口令框就留在框里报错，别把「口令不对」变成一闪而过的提示
+      if (purgeAsk) setPurgeErr((e as Error).message);
+      else notify(`删不掉：${(e as Error).message}`);
     } finally {
       setTrashBusy(false);
     }
+  };
+
+  /**
+   * 点「彻底删」：上锁的书先问口令。
+   *
+   * 锁不会因为书进了回收站就消失，而彻底删除是唯一不可逆的一步；
+   * 只在界面上问口令不算数，服务端那条路由自己也验一遍。
+   */
+  const askPurge = (id: string, title: string, locked: boolean) => {
+    setPurgeErr('');
+    if (locked) {
+      setPurgeAsk({ id, title });
+      return;
+    }
+    void purgeTrash(id, title);
   };
 
   /* ------------------------------- 生成 ------------------------------- */
@@ -1422,6 +1444,27 @@ export function App() {
     />
   ) : null;
 
+  const purgeNode = purgeAsk ? (
+    <PromptDialog
+      spec={{
+        title: `彻底删除《${purgeAsk.title}》`,
+        label: '这本上着锁，输入口令',
+        secret: true,
+        placeholder: '口令',
+        required: true,
+        confirmText: '彻底删除',
+        busy: trashBusy,
+        error: purgeErr,
+        hint: '这一步删掉就找不回来了，存档、设定、记忆一起没。',
+      }}
+      onCancel={() => {
+        setPurgeAsk(null);
+        setPurgeErr('');
+      }}
+      onConfirm={(v) => void purgeTrash(purgeAsk.id, purgeAsk.title, v)}
+    />
+  ) : null;
+
   const archiveNode = snapOpen ? (
     <SnapshotDialog
       snapshots={snapshots}
@@ -1440,12 +1483,11 @@ export function App() {
 
   const trashNode = trashOpen ? (
     <TrashDialog
-      projects={trashList}
-      storage={storage}
+      projects={trashList}      storage={storage}
       busy={trashBusy}
       onClose={() => setTrashOpen(false)}
       onRestore={(id) => void restoreTrash(id)}
-      onPurge={(id, title) => void purgeTrash(id, title)}
+      onPurge={askPurge}
     />
   ) : null;
 
@@ -1560,6 +1602,7 @@ export function App() {
         {settingsNode}
         {unlockNode}
         {trashNode}
+        {purgeNode}
         {exportNode}
         {toast && <div className="toast">{toast}</div>}
       </>
@@ -1848,6 +1891,7 @@ export function App() {
       {settingsNode}
       {unlockNode}
       {archiveNode}
+      {purgeNode}
       {exportNode}
       {agentNode}
       {castNode}

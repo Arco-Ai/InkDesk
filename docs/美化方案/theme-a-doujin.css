@@ -1,0 +1,120 @@
+/*
+ * 方案 A · 同人志 —— 漫画原稿风
+ *
+ * 气质：黑白线稿 + 一色专色。粗描边、硬阴影、小圆角，像贴在墙上的漫画分格。
+ * 性格全在"框"上：可点的东西都有黑边和一块实心投影，正文区反而保持干净。
+ *
+ * 适合：想一眼看出"这是画漫画/同人的人用的"。
+ * 代价：粗描边 + 硬阴影铺满全屏会吵，必须只用在卡片和按钮上，面板本身不描边。
+ */
+
+:root {
+  --paper: #fdfdfb;
+  --paper-2: #f1f0ec;
+  --panel: #ffffff;
+  --rail: #f6f5f1;
+
+  --ink: #161616;
+  --ink-2: #3a3a3a;
+  --ink-3: #7a7a76;
+  --line: #161616;
+
+  --accent: #e5484d;
+  --accent-soft: #ffe9e9;
+  --accent-ink: #ffffff;
+  --accent-2: #ffd23f;
+
+  --radius: 6px;
+  --radius-sm: 4px;
+  --border-w: 2px;
+  --shadow: 3px 3px 0 #161616;
+
+  --font-ui: 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
+  --font-title: 'Source Han Sans SC', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
+  --font-prose: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'SimSun', serif;
+  --prose-size: 17px;
+  --prose-line: 1.9;
+
+  /* 封面：网点纸 */
+  --cover-bg: radial-gradient(rgba(22, 22, 22, 0.5) 1.2px, transparent 1.5px) 0 0 / 9px 9px, #ffd23f;
+  --cover-ink: #161616;
+  --page: #dedcd6;
+}
+
+/* 标题一律粗黑体 */
+.shelf-title,
+.brand,
+.crumb b,
+.logo b,
+.dialog h3,
+.cover-title {
+  font-weight: 800;
+}
+
+/* 封面：粗标题框压在网点上 */
+.cover-title {
+  background: #161616;
+  color: #ffffff;
+  padding: 3px 10px;
+  font-size: 14px;
+}
+.cover-tag {
+  background: #e5484d;
+  border: 2px solid #161616;
+  border-radius: 3px;
+  font-weight: 700;
+}
+
+/* 气泡：漫画对话框 + 尖尾巴 */
+.turn {
+  border-radius: 14px;
+  border-width: 2px;
+}
+.turn::after {
+  content: '';
+  position: absolute;
+  left: 34px;
+  bottom: -11px;
+  width: 18px;
+  height: 18px;
+  background: var(--panel);
+  border-right: 2px solid #161616;
+  border-bottom: 2px solid #161616;
+  transform: rotate(45deg);
+}
+
+/* 要点：黑底白字的网点标签 */
+.chip {
+  background: #161616;
+  color: #ffffff;
+  border-radius: 3px;
+}
+.chip:nth-child(2) {
+  background: var(--accent);
+}
+
+/* 按钮：贴纸 */
+.btn,
+.tb-btn,
+.tab.on {
+  border-width: 2px;
+  font-weight: 700;
+}
+.btn.primary,
+.tb-btn.on,
+.tab.on {
+  border-color: #161616;
+  box-shadow: 2px 2px 0 #161616;
+}
+
+.rail-item.on,
+.tree .node.on {
+  background: var(--accent-2);
+  color: #161616;
+  font-weight: 700;
+}
+
+.search {
+  border-width: 2px;
+  border-radius: 4px;
+}

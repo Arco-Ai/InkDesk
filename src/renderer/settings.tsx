@@ -886,7 +886,13 @@ export function SettingsDialog(props: {
                   </div>
 
                   <div className="set-hint">
-                    密钥按提供商分开存在本机 <code>secrets.json</code>（明文）。本地端点不填也能用。
+                    密钥按提供商分开存在本机 <code>secrets.json</code>
+                    {prov?.secrets === 'encrypted'
+                      ? '（用系统钥匙串加密，桌面版打开才解得开）'
+                      : prov?.secrets === 'plain'
+                        ? '（当前形态没有加密器，明文存）'
+                        : ''}
+                    。本地端点不填也能用。
                   </div>
                 </div>
 
