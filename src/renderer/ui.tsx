@@ -299,10 +299,15 @@ export function BubbleCard(props: {
   );
 }
 
-/** 从资料注入的上文：不是任何一轮生成的，单独成卡，按 idx 排在正文里 */
+/**
+ * 从资料注入的上文：整份是一篇连贯正文，不是被切成的一堆碎片卡。
+ *
+ * 正文放在**一个文本节点**里（white-space: pre-wrap 保留换行），
+ * 这样划词得到的 DOM 偏移能直接当 block.text 的下标用——框选局部改/删全靠它。
+ * 卡片头只出现一次，标出"框选可改可删"这一个提示，不再每段刷屏。
+ */
 export function InjectedProse(props: {
   block: Block;
-  onEdit: (id: string) => void;
   onDelete: (id: string) => void;
 }) {
   return (
@@ -310,21 +315,16 @@ export function InjectedProse(props: {
       <div className="turn-head">
         <span>资料上文</span>
         <span>·</span>
-        <span>注入的正文，模型会接着它写</span>
+        <span>框选一句就能改或删，模型接着它往下写</span>
       </div>
       <div className="turn-body prose">
-        {paragraphs(props.block.text).map((p, i) => (
-          <p key={i} onDoubleClick={() => props.onEdit(props.block.id)}>
-            {p}
-          </p>
-        ))}
+        <div className="prose-block injected-text" data-block-id={props.block.id}>
+          {props.block.text}
+        </div>
       </div>
       <div className="turn-actions">
-        <button className="ghost" onClick={() => props.onEdit(props.block.id)}>
-          改这一段
-        </button>
         <button className="ghost" onClick={() => props.onDelete(props.block.id)}>
-          移出正文
+          整段移出正文
         </button>
       </div>
     </div>
@@ -644,14 +644,26 @@ export function RightPanel(props: {
  * 浮标会跟着手指抖；而且点击浮标本身会先清掉选区。
  */
 export function SelectionGrab(props: {
-  onGrab: (pos: { x: number; y: number; text: string; blockId: string | null } | null) => void;
+  onGrab: (
+    pos: {
+      x: number;
+      y: number;
+      text: string;
+      blockId: string | null;
+      /** 选区在块文本里的起止下标（UTF-16），仅当选区完整落在一个块内时给出 */
+      start: number | null;
+      end: number | null;
+      /** 落在资料注入块上：可以本地直接改/删，不必走模型改写 */
+      injected: boolean;
+    } | null,
+  ) => void;
   enabled: boolean;
 }) {
   useEffect(() => {
     if (!props.enabled) return;
     const onUp = (e: MouseEvent) => {
       // 点工具条本身不算新选区
-      if ((e.target as HTMLElement)?.closest('.sel-toolbar')) return;
+      if (e.target instanceof Element && e.target.closest('.sel-toolbar')) return;
       // 等浏览器把选区定下来
       setTimeout(() => {
         const sel = window.getSelection();
@@ -667,12 +679,30 @@ export function SelectionGrab(props: {
           props.onGrab(null);
           return;
         }
-        const r = sel.getRangeAt(0).getBoundingClientRect();
+        const range = sel.getRangeAt(0);
+        const r = range.getBoundingClientRect();
+        const blockEl = host.closest('[data-block-id]');
+        const blockId = blockEl?.getAttribute('data-block-id') ?? null;
+
+        // 选区必须完整落在同一个块里，才算得出块内下标。
+        // 注入块是一个文本节点，DOM 偏移 == block.text 的 UTF-16 下标，可直接喂给 splice。
+        let start: number | null = null;
+        let end: number | null = null;
+        if (blockEl && blockEl.contains(range.startContainer) && blockEl.contains(range.endContainer)) {
+          const pre = document.createRange();
+          pre.selectNodeContents(blockEl);
+          pre.setEnd(range.startContainer, range.startOffset);
+          start = pre.toString().length;
+          end = start + range.toString().length;
+        }
         props.onGrab({
           x: r.left + r.width / 2,
           y: r.top - 10,
           text,
-          blockId: host.closest('[data-block-id]')?.getAttribute('data-block-id') ?? null,
+          blockId,
+          start,
+          end,
+          injected: Boolean(blockEl?.classList.contains('injected-text')),
         });
       }, 10);
     };

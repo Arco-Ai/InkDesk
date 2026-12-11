@@ -548,12 +548,12 @@ export function startApp(opts: AppOptions): Promise<App> {
   });
 
   /**
-   * 把资料注入正文，当"已经写好的上文"用。
+   * 把资料整份注入正文，当"已经写好的上文"用——不再是分段式的一堆小卡。
    *
-   * 落点由用户挑（最前 / 最后 / 某块之后）；资料按空行切成几段就插几块，
-   * 每块 role='note'——不冒充 AI 写的，也不进要点落地判定，
-   * 但 kind='prose' 让它进 buildContext 的上文链，模型会接着它往下写。
-   * 资料正文与场景正文同级受锁保护，两条 id 都要过锁。
+   * 整份资料做一个 block 写进去，原文换行原样保留（在正文里是一篇连贯文章，
+   * 不是被空行切开的碎片）。role='note'：不冒充 AI 写的，也不进要点落地判定，
+   * 但 kind='prose' 让它进 buildContext 的上文链，作者/模型从这段末尾接着写。
+   * 落点由用户挑（最前 / 最后 / 某块之后）。资料正文与场景正文同级受锁保护。
    */
   route('POST', /^\/api\/references\/([^/]+)\/inject$/, async (m, req, res) => {
     const doc = repo.getReference(db, m[1]);
@@ -566,28 +566,20 @@ export function startApp(opts: AppOptions): Promise<App> {
     if (repo.projectIdOfScene(db, sceneId) !== doc.projectId)
       throw new HttpError(400, '资料与目标场景不属于同一本作品');
 
-    // 空行切段；整份没空行就按单换行切，再不行整份算一段
-    let paragraphs = doc.text.split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean);
-    if (paragraphs.length <= 1) {
-      paragraphs = doc.text.split(/\n/).map((s) => s.trim()).filter(Boolean);
-    }
-    if (!paragraphs.length) paragraphs = [doc.text.trim()].filter(Boolean);
-    if (!paragraphs.length) throw new HttpError(400, '这份资料是空的，没有可注入的内容');
-
-    // 单块不超 20000 字：一段超长正文会撑爆界面与 prompt，明确挡回比默默截断好
-    const MAX = 20000;
-    const over = paragraphs.findIndex((p) => [...p].length > MAX);
-    if (over >= 0) throw new HttpError(400, `第 ${over + 1} 段超过 ${MAX} 字，请先拆分资料`);
+    // 整份就是一个块：去掉首尾空白，中间的段落换行原样留着
+    const text = doc.text.trim();
+    if (!text) throw new HttpError(400, '这份资料是空的，没有可注入的内容');
+    // 整篇上文上限放宽到 10 万字；进 prompt 时只取末尾 600 字作「上文」，不会撑爆
+    const MAX = 100000;
+    if ([...text].length > MAX) throw new HttpError(400, `这份资料超过 ${MAX} 字，请先精简`);
 
     const validPos = body.pos === 'start' || body.pos === 'end' || (typeof body.pos === 'string' && body.pos.startsWith('after:'));
     const pos = validPos ? String(body.pos) : 'end';
-    const blocks = repo.insertBlocksAt(
-      db,
-      sceneId,
-      paragraphs.map((text) => ({ role: 'note' as const, kind: 'prose' as const, text })),
-      pos,
-    );
-    sendJson(res, 201, { blocks, chars: paragraphs.reduce((n, p) => n + [...p].length, 0) });
+    // 重新注入 = 替换这一场的上文：先清掉旧的注入块（可能是老版本切出来的碎片），
+    // 再整份插进去。这样从旧版升级后重新注入一次，就能把碎片合成一整段。
+    repo.clearInjectedBlocks(db, sceneId);
+    const blocks = repo.insertBlocksAt(db, sceneId, [{ role: 'note' as const, kind: 'prose' as const, text }], pos);
+    sendJson(res, 201, { blocks, chars: [...text].length });
   });
 
   /* ------------------------------ 存档（M3） ------------------------------ */
@@ -1700,6 +1692,34 @@ export function startApp(opts: AppOptions): Promise<App> {
     const body = await jsonBody(req);
     if (typeof body.text === 'string') repo.updateBlockText(db, m[1], body.text);
     sendJson(res, 200, { ok: true });
+  });
+
+  /**
+   * 块内局部替换：框选一段文字，改写成新文字或直接删掉（replacement=''）。
+   *
+   * start/end 是 JS 字符串下标（按 UTF-16 code unit，跟浏览器 Selection 的偏移一致）。
+   * 只认注入的资料块（role='note'）——AI 产出的正文不走这条直改口，
+   * 它的改动仍走「改写提案 → 人接受」那条链，避免把 AI 正文悄悄抹掉。
+   * 既有块被别人改短导致越界时返回 409，让前端重新取一次全文再算偏移。
+   */
+  route('PATCH', /^\/api\/blocks\/([^/]+)\/splice$/, async (m, req, res) => {
+    const block = repo.getBlock(db, m[1]);
+    if (!block) throw new HttpError(404, '正文块不存在');
+    if (block.role !== 'note') throw new HttpError(403, '只能局部修改注入的资料块');
+    const projectId = repo.projectIdOfScene(db, block.sceneId);
+    if (!projectId) throw new HttpError(404, '场景不存在');
+    assertUnlocked(projectId, req);
+    const body = await jsonBody(req);
+    const start = Number(body.start);
+    const end = Number(body.end);
+    const replacement = typeof body.replacement === 'string' ? body.replacement : '';
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start)
+      throw new HttpError(400, '选区下标不合法');
+    const text = block.text;
+    if (end > text.length) throw new HttpError(409, '正文已经变了，请重新框选');
+    const next = text.slice(0, start) + replacement + text.slice(end);
+    repo.updateBlockText(db, block.id, next);
+    sendJson(res, 200, { ok: true, text: next });
   });
 
   /**

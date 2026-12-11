@@ -6014,3 +6014,26 @@ input[type='radio'] {
   margin: 12px 0 0;
   line-height: 1.6;
 }
+
+/* 资料注入块：整份是一篇连续正文，保留原文换行；划词偏移要跟 block.text 对得上 */
+.injected-prose .injected-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.9;
+  cursor: text;
+}
+.injected-prose .injected-text::selection {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+/* 划词工具条：资料块上多出的「改选中 / 删选中」两个本地按钮 */
+.sel-toolbar button.sel-local {
+  color: var(--frame);
+  font-weight: 700;
+  border-color: var(--accent);
+}
+.sel-toolbar button.sel-danger {
+  color: #b00020;
+  border-color: #b00020;
+}

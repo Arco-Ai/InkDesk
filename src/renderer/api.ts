@@ -307,6 +307,13 @@ export const api = {
       headers: unlockHeaders(projectId),
     }),
   deleteReference: (id: string) => req<{ ok: boolean }>(`/api/references/${id}`, { method: 'DELETE' }),
+
+  /** 块内局部改/删：框选 [start,end) 替换成 replacement（删就传空串） */
+  spliceBlock: (blockId: string, start: number, end: number, replacement: string) =>
+    req<{ ok: boolean; text: string }>(`/api/blocks/${blockId}/splice`, {
+      method: 'PATCH',
+      body: JSON.stringify({ start, end, replacement }),
+    }),
   /** 把资料切段写进场景正文，pos: start | end | after:<blockId> */
   injectReference: (id: string, body: { sceneId: string; pos: string }) =>
     req<{ blocks: Block[]; chars: number }>(`/api/references/${id}/inject`, {

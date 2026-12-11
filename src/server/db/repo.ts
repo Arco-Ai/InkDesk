@@ -558,6 +558,15 @@ export function deleteBlock(db: Db, id: string): void {
   db.run('DELETE FROM blocks WHERE id = ?', id);
 }
 
+/**
+ * 清空某一场里所有注入的资料块（role='note'），供"整份重新注入"时先删旧的。
+ * 不做 idx 重排——idx 有空洞不影响 ORDER BY，也不影响 seamTail 取最后一段。
+ * 只碰 note 块，AI 生成的正文一律不动。
+ */
+export function clearInjectedBlocks(db: Db, sceneId: string): void {
+  db.run("DELETE FROM blocks WHERE sceneId = ? AND role = 'note'", sceneId);
+}
+
 interface TurnRow {
   id: string;
   sceneId: string;

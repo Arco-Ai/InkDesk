@@ -106,7 +106,15 @@ export function App() {
   const [healthBusy, setHealthBusy] = useState(false);
 
   /** 划词工具条（null = 不显示） */
-  const [grab, setGrab] = useState<{ x: number; y: number; text: string; blockId: string | null } | null>(null);
+  const [grab, setGrab] = useState<{
+    x: number;
+    y: number;
+    text: string;
+    blockId: string | null;
+    start: number | null;
+    end: number | null;
+    injected: boolean;
+  } | null>(null);
 
   /** 划词改写：提案 + 审稿 */
   const [proposal, setProposal] = useState<RewriteProposal | null>(null);
@@ -204,6 +212,7 @@ export function App() {
     | { kind: 'new'; spec: PromptSpec }
     | { kind: 'chapter'; spec: PromptSpec }
     | { kind: 'edit'; spec: PromptSpec; blockId: string }
+    | { kind: 'splice'; spec: PromptSpec; blockId: string; start: number; end: number }
   >(null);
   /** 从首页示例卡进来时，把示例概要预填进输入框 */
   const [seed, setSeed] = useState('');
@@ -1550,6 +1559,58 @@ export function App() {
     }
   };
 
+  /** 框选了一段资料正文：把这段交给对话框改，确认后走块内 splice */
+  const editSelection = () => {
+    if (!grab?.blockId || grab.start === null || grab.end === null) {
+      notify('先在资料正文里框选一句话');
+      return;
+    }
+    const { blockId, start, end, text } = grab;
+    setGrab(null);
+    window.getSelection()?.removeAllRanges();
+    setDialog({
+      kind: 'splice',
+      blockId,
+      start,
+      end,
+      spec: {
+        title: '改选中的这段',
+        label: '只替换框选的这几个字，其余正文不动',
+        value: text,
+        multiline: true,
+        required: false,
+        confirmText: '替换',
+      },
+    });
+  };
+
+  /** 框选了一段资料正文：直接删掉选中的字 */
+  const deleteSelection = async () => {
+    if (!grab?.blockId || grab.start === null || grab.end === null) return;
+    const { blockId, start, end } = grab;
+    setGrab(null);
+    window.getSelection()?.removeAllRanges();
+    try {
+      await api.spliceBlock(blockId, start, end, '');
+      if (sceneId) await loadScene(sceneId);
+      notify('已删掉选中的字');
+    } catch (e) {
+      notify(`删除失败：${(e as Error).message}`);
+    }
+  };
+
+  /** 对话框确认时：splice 用块内局部替换，edit 用整块替换 */
+  const saveSpliced = async (blockId: string, start: number, end: number, value: string) => {
+    setDialog(null);
+    try {
+      await api.spliceBlock(blockId, start, end, value);
+      if (sceneId) await loadScene(sceneId);
+      notify('已替换');
+    } catch (e) {
+      notify(`替换失败：${(e as Error).message}`);
+    }
+  };
+
   /** 输入框旁换模型：按设置面板当前作用域保存，跟设置里那一处保持同步 */
   const changeModel = (m: string) => {
     setCurrentModel(m);
@@ -1872,7 +1933,6 @@ export function App() {
                     <InjectedProse
                       key={it.block.id}
                       block={it.block}
-                      onEdit={(id) => void editProse(id)}
                       onDelete={(id) => void removeInjected(id)}
                     />
                   ) : (
@@ -2065,6 +2125,7 @@ export function App() {
           onConfirm={(v) => {
             if (dialog.kind === 'new') void createProject(v);
             else if (dialog.kind === 'chapter') void addChapter(v);
+            else if (dialog.kind === 'splice') void saveSpliced(dialog.blockId, dialog.start, dialog.end, v);
             else void saveEdited(dialog.blockId, v);
           }}
         />
@@ -2157,7 +2218,10 @@ export function App() {
           y={grab.y}
           busy={rewriteBusy}
           blockId={grab.blockId}
+          injected={grab.injected}
           onRewrite={(action) => void runRewrite(action)}
+          onEditSelection={editSelection}
+          onDeleteSelection={() => void deleteSelection()}
           onSaveLore={() => {
             setLoreErr('');
             setLoreDraft(draftFromSelection(grab.text));

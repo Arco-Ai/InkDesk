@@ -17,7 +17,13 @@ export function SelectionToolbar(props: {
   busy: boolean;
   /** 选区落在哪一块：拿不到就只给「存为设定」 */
   blockId: string | null;
+  /** 选区落在资料注入块：直接给「改选中 / 删选中」，不必绕模型 */
+  injected: boolean;
   onRewrite: (action: RewriteAction) => void;
+  /** 把选中的字替换成新文字（本地直改，不过模型） */
+  onEditSelection: () => void;
+  /** 把选中的字删掉 */
+  onDeleteSelection: () => void;
   onSaveLore: () => void;
   onClose: () => void;
 }) {
@@ -27,6 +33,17 @@ export function SelectionToolbar(props: {
       style={{ left: props.x, top: props.y }}
       onMouseDown={(e) => e.preventDefault()}
     >
+      {props.blockId && props.injected && (
+        <>
+          <button className="sel-local" disabled={props.busy} title="把这几句替换成你输入的文字" onClick={props.onEditSelection}>
+            ✎ 改选中
+          </button>
+          <button className="sel-local sel-danger" disabled={props.busy} title="把选中的这几句删掉" onClick={props.onDeleteSelection}>
+            ✕ 删选中
+          </button>
+          <span className="sel-sep" />
+        </>
+      )}
       {props.blockId ? (
         REWRITE_ACTIONS.map((a) => (
           <button key={a.key} disabled={props.busy} title={a.hint} onClick={() => props.onRewrite(a.key)}>

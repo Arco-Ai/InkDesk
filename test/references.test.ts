@@ -259,28 +259,47 @@ describe('资料注入正文', () => {
     return r.body.doc.id;
   };
 
-  it('按空行切段写入正文，role=note、idx 连续', async () => {
-    const id = await importTxt('前文.txt', '第一段：雨夜回乡。\n\n第二段：推门进屋。\n\n第三段：灯灭了。');
+  it('整份资料作为一块连续正文写入，换行原样保留', async () => {
+    const full = '第一段：雨夜回乡。\n\n第二段：推门进屋。\n\n第三段：灯灭了。';
+    const id = await importTxt('前文.txt', full);
     const r = await j(`/api/references/${id}/inject`, {
       method: 'POST',
       headers: auth(),
       body: JSON.stringify({ sceneId, pos: 'end' }),
     });
     expect(r.status).toBe(201);
-    expect(r.body.blocks).toHaveLength(3);
-    expect(r.body.chars).toBeGreaterThan(0);
+    // 整份一个块，不是被切成三段
+    expect(r.body.blocks).toHaveLength(1);
+    expect(r.body.chars).toBe([...full].length);
 
     const scene = (await j(`/api/scenes/${sceneId}`, { headers: auth() })).body;
     const notes = scene.blocks.filter((b: any) => b.role === 'note' && b.kind === 'prose');
-    expect(notes).toHaveLength(3);
-    expect(notes.map((b: any) => b.text)).toEqual(['第一段：雨夜回乡。', '第二段：推门进屋。', '第三段：灯灭了。']);
-    expect(notes.map((b: any) => b.idx)).toEqual([...notes.map((b: any) => b.idx)].sort((a: number, b: number) => a - b));
+    expect(notes).toHaveLength(1);
+    // 原文换行原样保留，没有丢段落分隔
+    expect(notes[0].text).toBe(full);
   });
 
-  it('pos=start 时注入块排到最前，原有块 idx 后移', async () => {
+  it('重新注入会替换旧的上文，不堆积碎片', async () => {
+    const first = await importTxt('旧版碎片.txt', '旧的第一段。');
+    await j(`/api/references/${first}/inject`, {
+      method: 'POST',
+      headers: auth(),
+      body: JSON.stringify({ sceneId, pos: 'end' }),
+    });
+    const second = await importTxt('整份替换.txt', '全新的一整段。');
+    await j(`/api/references/${second}/inject`, {
+      method: 'POST',
+      headers: auth(),
+      body: JSON.stringify({ sceneId, pos: 'end' }),
+    });
+    const scene = (await j(`/api/scenes/${sceneId}`, { headers: auth() })).body;
+    const notes = scene.blocks.filter((b: any) => b.role === 'note' && b.kind === 'prose');
+    expect(notes).toHaveLength(1);
+    expect(notes[0].text).toBe('全新的一整段。');
+  });
+
+  it('pos=start 时注入块排到最前', async () => {
     const id = await importTxt('开头.txt', '序章从十年前开始。');
-    const before = (await j(`/api/scenes/${sceneId}`, { headers: auth() })).body.blocks;
-    const firstIdx = Math.min(...before.map((b: any) => b.idx));
     const r = await j(`/api/references/${id}/inject`, {
       method: 'POST',
       headers: auth(),
@@ -291,8 +310,6 @@ describe('资料注入正文', () => {
     const injected = after.filter((b: any) => b.id === r.body.blocks[0].id);
     expect(injected).toHaveLength(1);
     expect(injected[0].idx).toBe(0);
-    // 原来的第一块被顶到了后面
-    expect(after.find((b: any) => b.id === before[0].id).idx).toBeGreaterThan(firstIdx);
   });
 
   it('注入的正文进入管线的上文段，模型能接着写', async () => {
@@ -351,5 +368,89 @@ describe('资料注入正文', () => {
       body: JSON.stringify({ sceneId: other.scene.id, pos: 'end' }),
     });
     expect(r.status).toBe(400);
+  });
+
+  it('框选局部替换：只改选中的字，其余正文不动', async () => {
+    const id = await importTxt('局部改.txt', '甲乙丙丁戊己庚辛。');
+    const inj = await j(`/api/references/${id}/inject`, {
+      method: 'POST',
+      headers: auth(),
+      body: JSON.stringify({ sceneId, pos: 'end' }),
+    });
+    const blockId = inj.body.blocks[0].id;
+    // 把「丙丁」(下标 2..4) 换成「X」
+    const r = await j(`/api/blocks/${blockId}/splice`, {
+      method: 'PATCH',
+      headers: auth(),
+      body: JSON.stringify({ start: 2, end: 4, replacement: 'X' }),
+    });
+    expect(r.status).toBe(200);
+    expect(r.body.text).toBe('甲乙X戊己庚辛。');
+  });
+
+  it('框选局部删除：删掉选中的字，块还在', async () => {
+    const id = await importTxt('局部删.txt', '一二三四五六。');
+    const inj = await j(`/api/references/${id}/inject`, {
+      method: 'POST',
+      headers: auth(),
+      body: JSON.stringify({ sceneId, pos: 'end' }),
+    });
+    const blockId = inj.body.blocks[0].id;
+    // 删掉「三四」(下标 2..4)
+    const r = await j(`/api/blocks/${blockId}/splice`, {
+      method: 'PATCH',
+      headers: auth(),
+      body: JSON.stringify({ start: 2, end: 4, replacement: '' }),
+    });
+    expect(r.status).toBe(200);
+    expect(r.body.text).toBe('一二五六。');
+    const scene = (await j(`/api/scenes/${sceneId}`, { headers: auth() })).body;
+    expect(scene.blocks.some((b: any) => b.id === blockId)).toBe(true);
+  });
+
+  it('splice 越界返回 409，非法下标返回 400，上锁无令牌 423', async () => {
+    const id = await importTxt('边界.txt', '短句。');
+    const inj = await j(`/api/references/${id}/inject`, {
+      method: 'POST',
+      headers: auth(),
+      body: JSON.stringify({ sceneId, pos: 'end' }),
+    });
+    const blockId = inj.body.blocks[0].id;
+    const over = await j(`/api/blocks/${blockId}/splice`, {
+      method: 'PATCH',
+      headers: auth(),
+      body: JSON.stringify({ start: 0, end: 999, replacement: '' }),
+    });
+    expect(over.status).toBe(409);
+    const bad = await j(`/api/blocks/${blockId}/splice`, {
+      method: 'PATCH',
+      headers: auth(),
+      body: JSON.stringify({ start: -1, end: 2, replacement: '' }),
+    });
+    expect(bad.status).toBe(400);
+    const locked = await j(`/api/blocks/${blockId}/splice`, {
+      method: 'PATCH',
+      body: JSON.stringify({ start: 0, end: 1, replacement: '' }),
+    });
+    expect(locked.status).toBe(423);
+  });
+
+  it('splice 不碰 AI 正文：非 note 块 403 挡回', async () => {
+    const pipe = await j(`/api/scenes/${sceneId}/turn`, {
+      method: 'POST',
+      headers: auth(),
+      body: JSON.stringify({ brief: '写一句', projectId }),
+    });
+    const scene = (await j(`/api/scenes/${sceneId}`, { headers: auth() })).body;
+    const aiBlock = scene.blocks.find((b: any) => b.kind === 'prose' && b.role !== 'note');
+    if (aiBlock) {
+      const bad = await j(`/api/blocks/${aiBlock.id}/splice`, {
+        method: 'PATCH',
+        headers: auth(),
+        body: JSON.stringify({ start: 0, end: 1, replacement: 'X' }),
+      });
+      expect(bad.status).toBe(403);
+    }
+    void pipe;
   });
 });
