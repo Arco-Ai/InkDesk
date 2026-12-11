@@ -70,6 +70,11 @@ export interface AppOptions {
   port: number;
   /** 生产模式的静态目录（dist/renderer）；开发模式传空 */
   staticDir?: string;
+  /**
+   * 开发模式的界面端口（Vite 默认 5180），只有它会额外获准发请求。
+   * 桌面版不要传：Origin 端口必须和引擎实际监听的端口完全一致。
+   */
+  devVitePort?: number;
   /** 启动时解析出来的"库在哪、为什么在那"。不传就按默认位置现算 */
   dataDirInfo?: ResolvedDataDir;
   /** 桌面版给的"重启自己"。没有它，界面只能让人手动重启 */
@@ -382,6 +387,12 @@ export function startApp(opts: AppOptions): Promise<App> {
   const publicCard = <T extends { id: string; synopsis: string }>(p: T): T =>
     repo.getLock(db, p.id) ? { ...p, synopsis: '' } : p;
 
+  /** 所有把整本作品回给界面的出口都走这里：收藏、恢复、上锁，都别漏 */
+  const publicProject = (id: string) => {
+    const p = repo.getProject(db, id);
+    return p ? publicCard(p) : p;
+  };
+
   route('GET', /^\/api\/bootstrap$/, (_m, _req, res) => {
     // 书架上那个状态点问的是"现在真能生成吗"，所以要看激活端点而不是某个全局 Key
     const now = current();
@@ -427,7 +438,7 @@ export function startApp(opts: AppOptions): Promise<App> {
     if (body.accent !== undefined) {
       repo.setProjectAccent(db, m[1], isAccent(body.accent) ? body.accent : null);
     }
-    sendJson(res, 200, { project: repo.getProject(db, m[1]) });
+    sendJson(res, 200, { project: publicProject(m[1]) });
   });
 
   route('DELETE', /^\/api\/projects\/([^/]+)$/, (m, req, res) => {
@@ -539,7 +550,7 @@ export function startApp(opts: AppOptions): Promise<App> {
     const project = repo.getProject(db, m[1]);
     if (!project || project.deletedAt === null) throw new HttpError(404, '回收站里没有这本');
     repo.restoreProject(db, project.id);
-    sendJson(res, 200, { project: repo.getProject(db, project.id) });
+    sendJson(res, 200, { project: publicProject(project.id) });
   });
 
   /**
@@ -1283,7 +1294,7 @@ export function startApp(opts: AppOptions): Promise<App> {
     if (repo.getLock(db, project.id)) checkPassword(project.id, String(body.current ?? ''));
     repo.setLock(db, project.id, makeLockHash(password));
     dropTokens(project.id);
-    sendJson(res, 200, { project: repo.getProject(db, project.id) });
+    sendJson(res, 200, { project: publicProject(project.id) });
   });
 
   route('POST', /^\/api\/projects\/([^/]+)\/unlock$/, async (m, req, res) => {
@@ -1307,7 +1318,7 @@ export function startApp(opts: AppOptions): Promise<App> {
       repo.clearLock(db, project.id);
       dropTokens(project.id);
     }
-    sendJson(res, 200, { project: repo.getProject(db, project.id) });
+    sendJson(res, 200, { project: publicProject(project.id) });
   });
 
   /* ----------------------------- 封面 ----------------------------- */
@@ -1351,7 +1362,7 @@ export function startApp(opts: AppOptions): Promise<App> {
     writeFileSync(join(coverDir, name), buf);
     dropCoverFile(project.cover);
     repo.setCover(db, project.id, name);
-    sendJson(res, 200, { project: repo.getProject(db, project.id) });
+    sendJson(res, 200, { project: publicProject(project.id) });
   });
 
   route('DELETE', /^\/api\/projects\/([^/]+)\/cover$/, (m, _req, res) => {
@@ -1359,7 +1370,7 @@ export function startApp(opts: AppOptions): Promise<App> {
     if (!project) throw new HttpError(404, '作品不存在');
     dropCoverFile(project.cover);
     repo.setCover(db, project.id, null);
-    sendJson(res, 200, { project: repo.getProject(db, project.id) });
+    sendJson(res, 200, { project: publicProject(project.id) });
   });
 
   /** 左边栏要的整棵树：卷 → 章 → 场景，一次给全，避免点一层查一次 */
@@ -2310,6 +2321,8 @@ export function startApp(opts: AppOptions): Promise<App> {
     }
   };
 
+  // port 传 0 时实际端口由系统分配，listen 回调里才能拿到；回调一定先于第一个请求
+  let actualPort = opts.port;
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     try {
@@ -2320,7 +2333,10 @@ export function startApp(opts: AppOptions): Promise<App> {
         return;
       }
       // 三道横切守卫：来源 → 请求体类型 → 锁。都必须在进路由之前过完
-      assertLocalRequest(req);
+      assertLocalRequest(req, {
+        port: actualPort,
+        extraPorts: opts.devVitePort === undefined ? [] : [opts.devVitePort],
+      });
       assertBodyType(req);
       guardLock(url, req);
       for (const r of routes) {
@@ -2355,13 +2371,15 @@ export function startApp(opts: AppOptions): Promise<App> {
       // port 传 0 时由系统分配，必须把实际端口回传，否则壳子不知道往哪儿开窗
       const addr = server.address();
       const actual = typeof addr === 'object' && addr ? addr.port : opts.port;
+      actualPort = actual;
       ok({
         port: actual,
         close() {
           try {
             snapshotNow(db, join(opts.dataDir, 'backups'), 'exit');
-          } catch {
-            /* 备份失败不该挡住退出 */
+          } catch (e) {
+            // 不挡退出，但要说清楚这次没备份上——静默丢弃会让人误以为有后路
+            console.warn(`退出备份没做成：${(e as Error).message}`);
           }
           server.close();
           db.close();

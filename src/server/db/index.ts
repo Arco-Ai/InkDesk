@@ -91,15 +91,15 @@ export function openDb(file: string): Db {
  * TRUNCATE 会把 wal 文件清空，所以复制出来的那个文件自己就是完整的一份，
  * 恢复时不需要再配一个 -wal。
  *
- * 失败就返回 false，不抛：备份不该因为 checkpoint 失败而挡住启动或退出。
+ * 失败就抛：宁可没有备份，也不要一份看起来是好的备份。
+ *
+ * 注意 `PRAGMA` 的 busy 不是异常——db.sql.exec 会照常返回成功，所以必须读返回的
+ * busy 列。以前就是"exec 没抛 = 合并成功"，别人占着日志时照样复制，
+ * 备份里缺最近写的内容，真要回滚时才发现。
  */
-function checkpoint(db: Db): boolean {
-  try {
-    db.sql.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-    return true;
-  } catch {
-    return false;
-  }
+function checkpoint(db: Db): void {
+  const r = db.get<{ busy: number }>('PRAGMA wal_checkpoint(TRUNCATE)');
+  if (!r || r.busy !== 0) throw new Error('WAL 合并失败：还有连接占着日志');
 }
 
 export interface MigrateResult {
@@ -123,10 +123,11 @@ export function migrate(db: Db, opts: { backupDir?: string; keep?: number } = {}
 
   let backup: string | null = null;
   if (opts.backupDir && from > 0 && existsSync(db.file) && statSync(db.file).size > 0) {
+    // 合并不成就整次迁移报错：没有可靠备份就不动表结构
+    checkpoint(db);
     mkdirSync(opts.backupDir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     backup = join(opts.backupDir, `${stamp}-before-v${pending[pending.length - 1].version}.db`);
-    checkpoint(db); // 先把 WAL 落回主文件，否则备份里缺最近写的内容
     copyFileSync(db.file, backup);
     pruneBackups(opts.backupDir, opts.keep ?? 20);
   }

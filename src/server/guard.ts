@@ -28,6 +28,12 @@ export class GuardError extends Error {
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1']);
 
+/** 来源策略由 app 传入：引擎实际端口，外加开发模式里的 Vite 端口 */
+export interface OriginPolicy {
+  port: number;
+  extraPorts?: readonly number[];
+}
+
 /** 去掉端口，IPv6 的 [::1]:5178 也要能认 */
 function hostNameOf(host: string): string {
   const h = host.trim().toLowerCase();
@@ -50,7 +56,7 @@ function hostNameOf(host: string): string {
  * 没有 Origin 的请求（curl、同源 GET、非浏览器客户端）放行：
  * 真正的威胁是"网页替你发"，不是"你自己在终端里发"。
  */
-export function assertLocalRequest(req: IncomingMessage): void {
+export function assertLocalRequest(req: IncomingMessage, policy: OriginPolicy): void {
   const host = String(req.headers.host ?? '');
   if (!host) throw new GuardError(400, '请求缺少 Host');
   if (!LOOPBACK.has(hostNameOf(host))) {
@@ -62,13 +68,23 @@ export function assertLocalRequest(req: IncomingMessage): void {
   const o = String(origin);
   // "null" 来自 file:// 页面和沙箱 iframe：都是不该能碰本机引擎的来源
   if (o === 'null' || o === '') throw new GuardError(403, '跨站请求被拒绝');
-  let name: string;
+  let u: URL;
   try {
-    name = new URL(o).hostname;
+    u = new URL(o);
   } catch {
     throw new GuardError(403, `Origin 解析失败：${o}`);
   }
-  if (!LOOPBACK.has(name.toLowerCase())) {
+  if (!LOOPBACK.has(u.hostname.toLowerCase())) {
+    throw new GuardError(403, `跨站请求被拒绝（Origin: ${o}）`);
+  }
+  // 端口也是来源的一部分：本机另一个端口上的页面同样能 fetch 到这里。
+  // 桌面上只有引擎自己那个端口合法；开发模式额外放行 Vite 的 5180。
+  // 协议同理——https://127.0.0.1:5178 与 http://127.0.0.1:5178 不是同一个来源。
+  if (u.protocol !== 'http:') {
+    throw new GuardError(403, `跨站请求被拒绝（Origin: ${o}）`);
+  }
+  const port = u.port ? Number(u.port) : 80;
+  if (port !== policy.port && !(policy.extraPorts ?? []).includes(port)) {
     throw new GuardError(403, `跨站请求被拒绝（Origin: ${o}）`);
   }
 }
@@ -142,5 +158,12 @@ export function pathIds(pathname: string): string[] {
   return pathname
     .split('/')
     .filter((s) => s && s !== 'api')
-    .map((s) => decodeURIComponent(s));
+    .map((s) => {
+      try {
+        return decodeURIComponent(s);
+      } catch {
+        // "%E4" 之类的残缺转义：是请求写错了，不是服务器出错
+        throw new GuardError(400, '路径里有残缺的转义');
+      }
+    });
 }

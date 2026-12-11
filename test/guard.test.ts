@@ -18,30 +18,47 @@ import * as repo from '../src/server/db/repo.js';
 
 describe('来源校验（纯函数）', () => {
   const req = (headers: Record<string, string | undefined>) => ({ headers }) as never;
+  // 桌面版/测试的严格策略：只有引擎自己那个端口
+  const strict = { port: 5178 };
 
   it('本机 Host 放行，别的域名拦掉（DNS 重绑定）', () => {
-    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178' }))).not.toThrow();
-    expect(() => assertLocalRequest(req({ host: 'localhost:5178' }))).not.toThrow();
-    expect(() => assertLocalRequest(req({ host: '[::1]:5178' }))).not.toThrow();
-    expect(() => assertLocalRequest(req({ host: 'evil.com' }))).toThrow(GuardError);
+    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178' }), strict)).not.toThrow();
+    expect(() => assertLocalRequest(req({ host: 'localhost:5178' }), strict)).not.toThrow();
+    expect(() => assertLocalRequest(req({ host: '[::1]:5178' }), strict)).not.toThrow();
+    expect(() => assertLocalRequest(req({ host: 'evil.com' }), strict)).toThrow(GuardError);
     // 端口不能被当成域名的一部分
-    expect(() => assertLocalRequest(req({ host: 'evil.com:5178' }))).toThrow(/只接受本机/);
+    expect(() => assertLocalRequest(req({ host: 'evil.com:5178' }), strict)).toThrow(/只接受本机/);
   });
 
   it('没有 Host 直接拒', () => {
-    expect(() => assertLocalRequest(req({}))).toThrow(/Host/);
+    expect(() => assertLocalRequest(req({}), strict)).toThrow(/Host/);
   });
 
-  it('跨站 Origin 拦掉，本机 Origin 放行', () => {
-    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178', origin: 'http://127.0.0.1:5180' }))).not.toThrow();
-    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178', origin: 'http://localhost:5178' }))).not.toThrow();
-    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178', origin: 'https://evil.com' }))).toThrow(/跨站/);
+  it('Origin 端口必须完全一致：本机另一个端口上的页面也不能调', () => {
+    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178', origin: 'http://127.0.0.1:5178' }), strict)).not.toThrow();
+    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178', origin: 'http://localhost:5178' }), strict)).not.toThrow();
+    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178', origin: 'http://127.0.0.1:65535' }), strict)).toThrow(/跨站/);
+    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178', origin: 'http://127.0.0.1:5180' }), strict)).toThrow(/跨站/);
+    // 省略端口 = 80，也不是引擎端口
+    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178', origin: 'http://127.0.0.1' }), strict)).toThrow(/跨站/);
+    // 同一个端口但换了协议，依旧是另一个来源
+    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178', origin: 'https://127.0.0.1:5178' }), strict)).toThrow(/跨站/);
+  });
+
+  it('只有开发策略额外放行 Vite 的 5180', () => {
+    const dev = { port: 5178, extraPorts: [5180] };
+    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178', origin: 'http://127.0.0.1:5180' }), dev)).not.toThrow();
+    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178', origin: 'http://127.0.0.1:65535' }), dev)).toThrow(/跨站/);
+  });
+
+  it('跨站 Origin 与字面量 null 拦掉', () => {
+    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178', origin: 'https://evil.com' }), strict)).toThrow(/跨站/);
     // file:// 页面与沙箱 iframe 的 Origin 是字面量 "null"
-    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178', origin: 'null' }))).toThrow(/跨站/);
+    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178', origin: 'null' }), strict)).toThrow(/跨站/);
   });
 
   it('没有 Origin 放行：curl 和同源 GET 都不带它', () => {
-    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178' }))).not.toThrow();
+    expect(() => assertLocalRequest(req({ host: '127.0.0.1:5178' }), strict)).not.toThrow();
   });
 });
 
@@ -100,6 +117,15 @@ describe('豁免清单与路径取 id', () => {
     expect(pathIds('/api/scenes/s1')).toEqual(['scenes', 's1']);
     expect(pathIds('/api/projects/p1/lock')).toEqual(['projects', 'p1', 'lock']);
     expect(pathIds('/api/lore/%E4%B8%AD')).toEqual(['lore', '中']);
+  });
+
+  it('残缺的转义是 400 而不是 500', () => {
+    expect(() => pathIds('/api/projects/%E4')).toThrow(GuardError);
+    try {
+      pathIds('/api/projects/%E4');
+    } catch (e) {
+      expect((e as GuardError).status).toBe(400);
+    }
   });
 });
 
