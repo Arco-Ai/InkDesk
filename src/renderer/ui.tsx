@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Beat, Block, Project, ProjectCard, Scene, Strength, Turn } from '../shared/types.js';
-import type { PipelinePayload, ScenePayload, TreeChapter } from './api.js';
+import type { PipelinePayload, ReferenceMeta, ScenePayload, TreeChapter } from './api.js';
 import type { LoreEntry } from '../shared/lore.js';
 import { LorePanel } from './lore.js';
 import type { MemoryPayload } from './api.js';
@@ -114,40 +114,28 @@ export function TopBar(props: {
 /* ------------------------------- 左栏 ------------------------------- */
 
 export function LeftRail(props: {
-  projects: ProjectCard[];
-  currentProjectId: string | null;
   tree: { project: Project; chapters: TreeChapter[] } | null;
   currentSceneId: string | null;
   onShelf: () => void;
-  onOpenProject: (id: string) => void;
-  onCreateProject: () => void;
   onAddChapter: () => void;
   onOpenScene: (id: string) => void;
+  /** 导入资料：跟着作品走，给模型当大纲/前文读 */
+  references: ReferenceMeta[];
+  onImportReference: () => void;
+  onOpenReference: (id: string) => void;
+  onDeleteReference: (id: string) => void;
 }) {
-  const { projects, currentProjectId, tree, currentSceneId } = props;
+  const { tree, currentSceneId } = props;
+  const refKindLabel: Record<ReferenceMeta['kind'], string> = {
+    outline: '大纲',
+    previous: '前文',
+    reference: '资料',
+  };
   return (
     <aside className="rail">
       <button className="rail-shelf" onClick={props.onShelf}>
         ← 书架
       </button>
-      <h3>作品库</h3>
-      {projects.map((p) => (
-        <div
-          key={p.id}
-          className={`item ${p.id === currentProjectId ? 'active' : ''}`}
-          onClick={() => props.onOpenProject(p.id)}
-        >
-          <span>
-            {p.favorite && <span className="pin">★</span>}
-            {p.title}
-          </span>
-          {/* 锁着的书在这里也标一下：点它会先要口令，不给个招呼就弹框很突兀 */}
-          <span className="count">{p.locked ? '已锁' : `${p.chapters} 章`}</span>
-        </div>
-      ))}
-      <div className="item" onClick={props.onCreateProject} style={{ color: 'var(--accent)' }}>
-        ＋ 新建作品
-      </div>
 
       {tree && (
         <>
@@ -172,6 +160,29 @@ export function LeftRail(props: {
           </div>
         </>
       )}
+
+      <h3>资料</h3>
+      {props.references.map((r) => (
+        <div key={r.id} className="item ref-item" onClick={() => props.onOpenReference(r.id)} title={r.name}>
+          <span className="ref-name">
+            <span className="ref-kind">{refKindLabel[r.kind]}</span>
+            {r.name}
+          </span>
+          <button
+            className="ref-del"
+            title="删除这份资料"
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onDeleteReference(r.id);
+            }}
+          >
+            ✕
+          </button>
+        </div>
+      ))}
+      <div className="item" onClick={props.onImportReference} style={{ color: 'var(--accent)' }}>
+        ＋ 导入 docx / txt
+      </div>
     </aside>
   );
 }
@@ -333,6 +344,10 @@ export function Composer(props: {
   /** 首页示例卡带进来的预填概要；消费掉之后要 onSeedUsed 清空，否则会一直重填 */
   seed?: string;
   onSeedUsed?: () => void;
+  /** 当前使用的模型：输入框旁就能换，不用钻进设置面板 */
+  model?: string;
+  models?: string[];
+  onModel?: (m: string) => void;
 }) {
   const [text, setText] = useState('');
   const ref = useRef<HTMLTextAreaElement>(null);
@@ -378,6 +393,21 @@ export function Composer(props: {
         )}
       </div>
       <div className="meta">
+        {props.onModel && props.models && props.models.length > 0 && (
+          <label className="model-pick" title="当前使用的模型，随时切换">
+            当前使用
+            <select value={props.model} onChange={(e) => props.onModel?.(e.target.value)}>
+              {(props.model && !props.models.includes(props.model)
+                ? [props.model, ...props.models]
+                : props.models
+              ).map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="seg">
           <button className={props.mode === 'brief' ? 'on' : ''} onClick={() => props.onMode('brief')}>
             概要

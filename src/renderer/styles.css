@@ -5867,3 +5867,83 @@ input[type='radio'] {
     min-height: 140px;
   }
 }
+
+/* ------------------------------ 输入框旁的模型选择 ------------------------------ */
+.composer .meta .model-pick {
+  gap: 6px;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.composer .meta .model-pick select {
+  font-weight: 700;
+  color: var(--frame);
+  border: var(--edge) solid var(--frame);
+  border-radius: 5px;
+  padding: 2px 6px;
+  max-width: 200px;
+  cursor: pointer;
+}
+.composer .meta .model-pick select:hover {
+  box-shadow: 2px 2px 0 var(--accent);
+}
+
+/* ------------------------------ 左栏的导入资料 ------------------------------ */
+.rail .ref-item {
+  gap: 4px;
+  align-items: center;
+  cursor: pointer;
+}
+.rail .ref-name {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.rail .ref-kind {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 16px;
+  color: #ffffff;
+  background: var(--accent);
+  border-radius: 3px;
+  vertical-align: 1px;
+}
+.rail .ref-del {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 11px;
+  padding: 0 2px;
+  cursor: pointer;
+  opacity: 0;
+}
+.rail .ref-item:hover .ref-del {
+  opacity: 1;
+}
+.rail .ref-del:hover {
+  color: var(--accent);
+}
+
+/* 资料全文弹层：等宽、可卷动、保留换行——它是一份文档，不是一段正文气泡 */
+.ref-view {
+  width: min(860px, 92vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+.ref-view-body {
+  flex: 1;
+  overflow: auto;
+  margin: 12px 0;
+  padding: 14px 16px;
+  background: var(--paper-2);
+  border: var(--edge) solid var(--frame);
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-size: 12.5px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

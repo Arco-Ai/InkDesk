@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Project, ProjectCard, Strength, Turn, Beat } from '../shared/types.js';
+import type { ReferenceMeta } from './api.js';
 import type { SettingSpec } from '../shared/settings.js';
 import type { TurnEvent } from '../shared/events.js';
 import { api, setActiveProject, streamGenerate, type MemoryPayload, type PipelinePayload, type ScenePayload, type SettingsPayload, type SnapshotMeta, type TreeChapter } from './api.js';
@@ -75,6 +76,13 @@ export function App() {
   const [loreDraft, setLoreDraft] = useState<LoreDraft | null>(null);
   const [loreErr, setLoreErr] = useState('');
   const [loreBusy, setLoreBusy] = useState(false);
+  /** 导入资料：大纲/前文，跟着作品走，进 pipeline 的参考资料段 */
+  const [references, setReferences] = useState<ReferenceMeta[]>([]);
+  const [refDoc, setRefDoc] = useState<{ name: string; text: string } | null>(null);
+  const refFileRef = useRef<HTMLInputElement>(null);
+  /** 输入框旁的模型下拉：当前激活提供商的模型列表 */
+  const [currentModel, setCurrentModel] = useState('');
+  const [modelChoices, setModelChoices] = useState<string[]>([]);
   /** 拆场：目标章（草案生成时定下，apply 时用） */
   const [planTarget, setPlanTarget] = useState<string | null>(null);
 
@@ -366,6 +374,25 @@ export function App() {
     return r.entries;
   }, []);
 
+  const loadReferences = useCallback(async (pid: string) => {
+    const r = await api.references(pid);
+    setReferences(r.docs);
+    return r.docs;
+  }, []);
+
+  /** 加载当前作品生效的模型与候选列表，供输入框旁的下拉用 */
+  const loadModels = useCallback(async (pid?: string) => {
+    try {
+      const p = await api.providers(pid);
+      const active = p.providers.find((x) => x.active) ?? null;
+      setCurrentModel(p.model);
+      const list = [...new Set([p.model, ...(active?.models ?? [])].filter(Boolean))];
+      setModelChoices(list);
+    } catch {
+      /* 拉不到就先不显示下拉，不该挡住写作 */
+    }
+  }, []);
+
   const loadMemory = useCallback(async (pid: string, sceneId?: string | null) => {
     const m = await api.memory(pid, sceneId);
     setMemory(m);
@@ -420,6 +447,8 @@ export function App() {
         void api.markOpened(pid).catch(() => undefined);
         await loadSettings(pid);
         void loadLore(pid).catch(() => undefined);
+        void loadReferences(pid).catch(() => undefined);
+        void loadModels(pid);
         const first = t.chapters.flatMap((c) => c.scenes)[0];
         if (first) {
           await loadScene(first.id);
@@ -1393,6 +1422,66 @@ export function App() {
   /** 提供商增删改之后，书架上那个「已配模型」状态点要跟着变 */
   const onProvidersChanged = () => {
     void loadBoot().catch(() => undefined);
+    void loadModels(projectId ?? undefined);
+  };
+
+  /* ------------------------------ 导入资料 ------------------------------ */
+
+  const importReferenceFile = async (file: File) => {
+    if (!projectId) return;
+    try {
+      const b64 = await new Promise<string>((ok, bad) => {
+        const rd = new FileReader();
+        rd.onload = () => {
+          const r = rd.result as string;
+          ok(r.slice(r.indexOf(',') + 1)); // data:...;base64, 前缀去掉
+        };
+        rd.onerror = () => bad(rd.error ?? new Error('读文件失败'));
+        rd.readAsDataURL(file);
+      });
+      const lower = file.name.toLowerCase();
+      const kind = lower.includes('大纲') || lower.includes('outline')
+        ? 'outline'
+        : lower.includes('前文') || lower.includes('previous')
+          ? 'previous'
+          : 'reference';
+      const r = await api.importReference(projectId, { name: file.name, kind, b64 });
+      void loadReferences(projectId);
+      setRefDoc({ name: r.doc.name, text: r.doc.text });
+      notify(`已导入资料《${r.doc.name}》（${r.doc.chars} 字）`);
+    } catch (e) {
+      notify(`导入失败：${(e as Error).message}`);
+    }
+  };
+
+  const openReference = async (id: string) => {
+    try {
+      const r = await api.reference(id);
+      setRefDoc({ name: r.doc.name, text: r.doc.text });
+    } catch (e) {
+      notify(`打开资料失败：${(e as Error).message}`);
+    }
+  };
+
+  const removeReference = async (id: string) => {
+    if (!projectId) return;
+    try {
+      await api.deleteReference(id);
+      if (refDoc && refDoc.name === references.find((r) => r.id === id)?.name) setRefDoc(null);
+      void loadReferences(projectId);
+      notify('资料已删除');
+    } catch (e) {
+      notify(`删除失败：${(e as Error).message}`);
+    }
+  };
+
+  /** 输入框旁换模型：按设置面板当前作用域保存，跟设置里那一处保持同步 */
+  const changeModel = (m: string) => {
+    setCurrentModel(m);
+    void saveSetting('model.model', m).catch((e) => {
+      notify(`切换模型失败：${(e as Error).message}`);
+      void loadModels(projectId ?? undefined);
+    });
   };
 
   const openSettings = useCallback(() => {
@@ -1670,15 +1759,15 @@ export function App() {
 
       <div className="main">
         <LeftRail
-          projects={boot.projects}
-          currentProjectId={projectId}
           tree={tree}
           currentSceneId={sceneId}
           onShelf={() => setRoute('shelf')}
-          onOpenProject={(id) => void openProject(id)}
-          onCreateProject={askNewProject}
           onAddChapter={askAddChapter}
           onOpenScene={(id) => void loadScene(id)}
+          references={references}
+          onImportReference={() => refFileRef.current?.click()}
+          onOpenReference={(id) => void openReference(id)}
+          onDeleteReference={(id) => void removeReference(id)}
         />
 
         <main className="canvas">
@@ -1864,6 +1953,9 @@ export function App() {
           onTargetWords={setTargetWords}
           pendingBeats={pendingTurnId ? (activeTurn?.beats.length ?? 0) : null}
           busy={busy}
+          model={currentModel}
+          models={modelChoices}
+          onModel={changeModel}
           seed={seed}
           onSeedUsed={() => setSeed('')}
           onSubmit={(t) => void submitBrief(t)}
@@ -1886,6 +1978,31 @@ export function App() {
             else void saveEdited(dialog.blockId, v);
           }}
         />
+      )}
+
+      <input
+        ref={refFileRef}
+        type="file"
+        accept=".docx,.txt"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void importReferenceFile(f);
+          e.target.value = '';
+        }}
+      />
+      {refDoc && (
+        <div className="mask" onMouseDown={(e) => e.target === e.currentTarget && setRefDoc(null)}>
+          <div className="dialog ref-view" role="dialog" aria-modal="true">
+            <div className="dialog-title">资料 · {refDoc.name}</div>
+            <pre className="ref-view-body">{refDoc.text}</pre>
+            <div className="dialog-actions">
+              <button className="ghost" onClick={() => setRefDoc(null)}>
+                关闭
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {settingsNode}

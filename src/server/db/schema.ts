@@ -323,6 +323,27 @@ export const ACCENT_SQL = `
 ALTER TABLE projects ADD COLUMN accent TEXT;
 `;
 
+/**
+ * v10：导入资料。
+ *
+ * 用户从 docx / txt 导入的大纲与前文，给模型当"参考资料"读。
+ * 和 lore 分开：lore 是挨着正文的常驻/检索设定，资料是整份文档，
+ * 只在 pipeline 的「参考资料」段出现，降级时整段可丢。
+ * 正文存 TEXT；一份文档一行，按 projectId + 创建时间取。
+ */
+export const REFERENCES_SQL = `
+CREATE TABLE reference_docs (
+  id        TEXT PRIMARY KEY,
+  projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name      TEXT NOT NULL,
+  kind      TEXT NOT NULL DEFAULT 'outline',
+  chars     INTEGER NOT NULL DEFAULT 0,
+  text      TEXT NOT NULL,
+  createdAt INTEGER NOT NULL
+);
+CREATE INDEX idx_reference_docs_project ON reference_docs(projectId, createdAt);
+`;
+
 export interface Migration {
   version: number;
   name: string;
@@ -339,6 +360,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 7, name: 'snapshots', sql: SNAPSHOTS_SQL },
   { version: 8, name: 'mods', sql: MODS_SQL },
   { version: 9, name: 'accent', sql: ACCENT_SQL },
+  { version: 10, name: 'references', sql: REFERENCES_SQL },
 ];
 
 /** 当前 schema 版本：作品行里也会存一份，用来判断"这部作品是哪一版建的" */

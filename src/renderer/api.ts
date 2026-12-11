@@ -125,6 +125,19 @@ export interface TreeChapter extends Chapter {
   scenes: (Scene & { chars: number })[];
 }
 
+/** 导入资料。目录里只给元信息，点开某一份才拿全文 */
+export interface ReferenceMeta {
+  id: string;
+  projectId: string;
+  name: string;
+  kind: 'outline' | 'previous' | 'reference';
+  chars: number;
+  createdAt: number;
+}
+export interface ReferenceDoc extends ReferenceMeta {
+  text: string;
+}
+
 export interface ScenePayload {
   scene: Scene;
   blocks: Block[];
@@ -277,6 +290,23 @@ export const api = {
   updateLore: (id: string, body: LorePayload) =>
     req<{ entry: LoreEntry }>(`/api/lore/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteLore: (id: string) => req<{ ok: boolean }>(`/api/lore/${id}`, { method: 'DELETE' }),
+
+  /* ------------------------------- 导入资料 ------------------------------- */
+  references: (projectId: string) =>
+    req<{ docs: ReferenceMeta[] }>(`/api/projects/${projectId}/references`, {
+      headers: unlockHeaders(projectId),
+    }),
+  reference: (id: string) => req<{ doc: ReferenceDoc }>(`/api/references/${id}`),
+  importReference: (
+    projectId: string,
+    body: { name: string; kind: 'outline' | 'previous' | 'reference'; b64: string },
+  ) =>
+    req<{ doc: ReferenceDoc }>(`/api/projects/${projectId}/references`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      headers: unlockHeaders(projectId),
+    }),
+  deleteReference: (id: string) => req<{ ok: boolean }>(`/api/references/${id}`, { method: 'DELETE' }),
 
   /* -------------------------------- 记忆 -------------------------------- */
   memory: (projectId: string, sceneId?: string | null) =>

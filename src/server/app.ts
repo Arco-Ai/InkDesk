@@ -10,6 +10,7 @@ import { compose } from '../core/pipeline/compose.js';
 import { toMarkdown, toPlainText, stats } from '../core/export/markdown.js';
 import { buildEpub } from '../core/export/epub.js';
 import { buildContext } from './services/context.js';
+import { parseImported } from './services/docparse.js';
 import { deriveBeats, generateBubble } from './services/generate.js';
 import { ConfigError, ProviderRegistry, type SecretCodec } from './services/provider-registry.js';
 import { GuardError, assertBodyType, assertLocalRequest, isExempt, pathIds } from './guard.js';
@@ -486,6 +487,63 @@ export function startApp(opts: AppOptions): Promise<App> {
     if (!cur) throw new HttpError(404, '条目不存在');
     assertUnlocked(cur.projectId, req);
     repo.deleteLore(db, cur.id);
+    sendJson(res, 200, { ok: true });
+  });
+
+  /* ------------------------------ 导入资料 ------------------------------ */
+
+  /** 上锁的书，资料也受保护：大纲和前文跟正文同级，不该从这条侧门漏出去 */
+  route('GET', /^\/api\/projects\/([^/]+)\/references$/, (m, req, res) => {
+    const project = repo.getProject(db, m[1]);
+    if (!project) throw new HttpError(404, '作品不存在');
+    assertUnlocked(project.id, req);
+    // 目录里只给元信息，不给全文：清单要轻，点开某一份才读正文
+    const docs = repo.listReferences(db, project.id).map(({ text, ...meta }) => meta);
+    sendJson(res, 200, { docs });
+  });
+
+  route('GET', /^\/api\/references\/([^/]+)$/, (m, req, res) => {
+    const doc = repo.getReference(db, m[1]);
+    if (!doc) throw new HttpError(404, '资料不存在');
+    assertUnlocked(doc.projectId, req);
+    sendJson(res, 200, { doc });
+  });
+
+  /**
+   * 导入：文件在渲染层读成 base64 传过来，引擎负责解 docx / txt。
+   * 走 JSON body 而不是 multipart：省一个依赖，20MB 上限足够一份大纲。
+   */
+  route('POST', /^\/api\/projects\/([^/]+)\/references$/, async (m, req, res) => {
+    const project = repo.getProject(db, m[1]);
+    if (!project) throw new HttpError(404, '作品不存在');
+    assertUnlocked(project.id, req);
+    const body = await jsonBody(req);
+    const name = String(body.name ?? '').trim();
+    if (!name) throw new HttpError(400, '文件名不能为空');
+    if (typeof body.b64 !== 'string' || !body.b64) throw new HttpError(400, '文件内容为空');
+    let buf: Buffer;
+    try {
+      buf = Buffer.from(body.b64, 'base64');
+    } catch {
+      throw new HttpError(400, '文件解码失败');
+    }
+    if (!buf.length) throw new HttpError(400, '文件内容为空');
+    let parsed: { text: string; kind: 'docx' | 'txt' };
+    try {
+      parsed = parseImported(name, buf);
+    } catch (e) {
+      throw new HttpError(400, (e as Error).message);
+    }
+    const kind = body.kind === 'previous' || body.kind === 'outline' ? body.kind : 'reference';
+    const doc = repo.createReference(db, project.id, { name, kind, text: parsed.text });
+    sendJson(res, 201, { doc });
+  });
+
+  route('DELETE', /^\/api\/references\/([^/]+)$/, (m, req, res) => {
+    const doc = repo.getReference(db, m[1]);
+    if (!doc) throw new HttpError(404, '资料不存在');
+    assertUnlocked(doc.projectId, req);
+    repo.deleteReference(db, doc.id);
     sendJson(res, 200, { ok: true });
   });
 
@@ -2289,6 +2347,7 @@ export function startApp(opts: AppOptions): Promise<App> {
     };
     return (
       direct('lore_entries') ??
+      direct('reference_docs') ??
       direct('mods') ??
       direct('snapshots') ??
       direct('character_states') ??

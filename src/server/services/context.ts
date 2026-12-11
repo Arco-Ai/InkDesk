@@ -89,6 +89,16 @@ export function buildContext(
     },
   );
 
+  // 导入资料进「参考资料」段。整份前文可能几十万字，直接塞进去会把别的段全挤掉，
+  // 所以每份只取前 8000 字——大纲/设定都在文档开头，尾部多是正文，砍掉不影响理解。
+  // 降级时这一段是第一个被丢的（degradeParams.level >= 1），不会硬撑预算。
+  const REFERENCE_MAX = 8000;
+  const reference = repo.listReferences(db, input.projectId).map((r) => {
+    const body = [...r.text].slice(0, REFERENCE_MAX).join('');
+    const cut = [...r.text].length > REFERENCE_MAX ? `\n…（这份资料还有后续，已截断）` : '';
+    return `【${r.name}】\n${body}${cut}`;
+  });
+
   const ctx: PipelineContext = {
     pov: fx.pov ?? project?.pov ?? settings.pov,
     // MOD 栈：按 idx 拼，带参数；compose 里那一段负责包成「【写作模块 · 名字】」
@@ -99,7 +109,7 @@ export function buildContext(
     memory: { digest, items: [] },
     threads,
     previousText,
-    reference: [],
+    reference,
     // MOD 的前置词拼在作品级之后：多条规矩并存，不是覆盖
     prefix: [settings.prefix, fx.prefix].filter((x) => x && x.trim()).join('\n'),
     brief: input.turn.input,

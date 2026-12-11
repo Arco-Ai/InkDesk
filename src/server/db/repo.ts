@@ -1476,11 +1476,91 @@ export function purgeProject(db: Db, id: string): void {
     db.run('DELETE FROM threads WHERE projectId = ?', id);
     db.run('DELETE FROM character_states WHERE projectId = ?', id);
     db.run('DELETE FROM lore_entries WHERE projectId = ?', id);
+    db.run('DELETE FROM reference_docs WHERE projectId = ?', id);
     db.run('DELETE FROM mods WHERE projectId = ?', id);
     db.run('DELETE FROM snapshots WHERE projectId = ?', id);
     db.run('DELETE FROM settings WHERE scope = ? AND refId = ?', 'project', id);
     db.run('DELETE FROM projects WHERE id = ?', id);
   });
+}
+
+/* ------------------------------- 导入资料 ------------------------------- */
+
+/** 一份导入文档在界面上的样子。text 全文给出来，资料面板要能点开看 */
+export interface ReferenceDoc {
+  id: string;
+  projectId: string;
+  name: string;
+  kind: 'outline' | 'previous' | 'reference';
+  chars: number;
+  text: string;
+  createdAt: number;
+}
+
+interface ReferenceRow {
+  id: string;
+  projectId: string;
+  name: string;
+  kind: string;
+  chars: number;
+  text: string;
+  createdAt: number;
+}
+
+const REF_KINDS = new Set(['outline', 'previous', 'reference']);
+
+const toReference = (r: ReferenceRow): ReferenceDoc => ({
+  id: r.id,
+  projectId: r.projectId,
+  name: r.name,
+  kind: REF_KINDS.has(r.kind) ? (r.kind as ReferenceDoc['kind']) : 'reference',
+  chars: r.chars,
+  text: r.text,
+  createdAt: r.createdAt,
+});
+
+/** 只给 pipeline 用：按资料类型排好，正文按创建顺序，方便模型顺着读 */
+export function listReferences(db: Db, projectId: string): ReferenceDoc[] {
+  return db
+    .all<ReferenceRow>('SELECT * FROM reference_docs WHERE projectId = ? ORDER BY createdAt ASC', projectId)
+    .map(toReference);
+}
+
+export function getReference(db: Db, id: string): ReferenceDoc | undefined {
+  const r = db.get<ReferenceRow>('SELECT * FROM reference_docs WHERE id = ?', id);
+  return r ? toReference(r) : undefined;
+}
+
+export function createReference(
+  db: Db,
+  projectId: string,
+  input: { name: string; kind: string; text: string },
+): ReferenceDoc {
+  const id = uid();
+  const text = input.text;
+  db.run(
+    'INSERT INTO reference_docs (id, projectId, name, kind, chars, text, createdAt) VALUES (?,?,?,?,?,?,?)',
+    id,
+    projectId,
+    input.name.trim() || '未命名资料',
+    REF_KINDS.has(input.kind) ? input.kind : 'reference',
+    [...text].length,
+    text,
+    n(),
+  );
+  return getReference(db, id)!;
+}
+
+export function deleteReference(db: Db, id: string): boolean {
+  const r = getReference(db, id);
+  if (!r) return false;
+  db.run('DELETE FROM reference_docs WHERE id = ?', id);
+  return true;
+}
+
+/** 彻底删除作品时，text 那列也要跟着走——purgeProject 上方显式删过 */
+export function projectIdOfReference(db: Db, id: string): string | null {
+  return db.get<{ projectId: string }>('SELECT projectId FROM reference_docs WHERE id = ?', id)?.projectId ?? null;
 }
 
 /* ------------------------------- MOD 栈 ------------------------------- */
