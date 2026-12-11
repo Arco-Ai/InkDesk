@@ -465,6 +465,67 @@ export function appendBlock(
   return row;
 }
 
+/**
+ * 在指定位置插入一批正文块，并把插入点之后的块顺次后移。
+ *
+ * 用于「把导入资料注入正文」：用户挑一个落点（最前 / 最后 / 某一块之后），
+ * 资料切成几段就插几块，后续块的 idx 整体后移，保证正文顺序不变。
+ * 整段在一个事务里，中途出错不会留下半截插入。
+ *
+ * pos 的三种形式：'start'、'end'、`'after:<blockId>'`（跟在某块后面）。
+ * 传入的 entries 不带 idx，由这里按落点分配——调用方不用操心全局顺序。
+ */
+export function insertBlocksAt(
+  db: Db,
+  sceneId: string,
+  entries: { role: Block['role']; kind: Block['kind']; text: string; turnId?: string }[],
+  pos: string,
+): Block[] {
+  return db.tx(() => {
+    const all = listBlocks(db, sceneId, { includeRetracted: true });
+    let at = all.length; // 默认插到最后
+    if (pos === 'start') {
+      at = 0;
+    } else if (pos.startsWith('after:')) {
+      const afterId = pos.slice('after:'.length);
+      const i = all.findIndex((b) => b.id === afterId);
+      if (i >= 0) at = i + 1;
+    }
+    // 先把 >= at 的块后移，腾出 entries.length 个空位；倒序避免 idx 撞车
+    for (let i = all.length - 1; i >= at; i--) {
+      db.run('UPDATE blocks SET idx = ? WHERE id = ?', all[i].idx + entries.length, all[i].id);
+    }
+    const now = n();
+    const made: Block[] = [];
+    for (let k = 0; k < entries.length; k++) {
+      const e = entries[k];
+      const row: Block = {
+        id: uid(),
+        sceneId,
+        idx: at + k,
+        role: e.role,
+        kind: e.kind,
+        text: e.text,
+        turnId: e.turnId,
+        createdAt: now,
+      };
+      db.run(
+        'INSERT INTO blocks (id, sceneId, idx, role, kind, text, turnId, retracted, createdAt) VALUES (?,?,?,?,?,?,?,0,?)',
+        row.id,
+        row.sceneId,
+        row.idx,
+        row.role,
+        row.kind,
+        row.text,
+        row.turnId ?? null,
+        row.createdAt,
+      );
+      made.push(row);
+    }
+    return made;
+  });
+}
+
 export function getBlock(db: Db, id: string): Block | undefined {
   const r = db.get<BlockRow>('SELECT * FROM blocks WHERE id = ?', id);
   return r ? toBlock(r) : undefined;

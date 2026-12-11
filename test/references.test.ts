@@ -207,3 +207,149 @@ describe('导入资料接进 pipeline', () => {
     expect(after.length).toBe(0);
   });
 });
+
+describe('资料注入正文', () => {
+  let app: App;
+  let base: string;
+  let projectId: string;
+  let sceneId: string;
+  let token: string;
+
+  const j = async (p: string, init?: RequestInit): Promise<{ status: number; body: any }> => {
+    const res = await fetch(base + p, {
+      ...init,
+      headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  const auth = (): Record<string, string> => (token ? { 'x-unlock': token } : {});
+
+  beforeAll(async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'inkdesk-inject-'));
+    app = await startApp({ dataDir: dir, port: 0 });
+    base = `http://127.0.0.1:${app.port}`;
+    const made = (await j('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ title: '注入测试' }),
+    })).body;
+    projectId = made.project.id;
+    sceneId = made.scene.id;
+    await j(`/api/projects/${projectId}/lock`, {
+      method: 'POST',
+      body: JSON.stringify({ password: '1234' }),
+    });
+    token = (await j(`/api/projects/${projectId}/unlock`, {
+      method: 'POST',
+      body: JSON.stringify({ password: '1234' }),
+    })).body.token ?? '';
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  /** 导入一份多段 txt，返回 id */
+  const importTxt = async (name: string, text: string): Promise<string> => {
+    const r = await j(`/api/projects/${projectId}/references`, {
+      method: 'POST',
+      headers: auth(),
+      body: JSON.stringify({ name, kind: 'previous', b64: Buffer.from(text, 'utf8').toString('base64') }),
+    });
+    expect(r.status).toBe(201);
+    return r.body.doc.id;
+  };
+
+  it('按空行切段写入正文，role=note、idx 连续', async () => {
+    const id = await importTxt('前文.txt', '第一段：雨夜回乡。\n\n第二段：推门进屋。\n\n第三段：灯灭了。');
+    const r = await j(`/api/references/${id}/inject`, {
+      method: 'POST',
+      headers: auth(),
+      body: JSON.stringify({ sceneId, pos: 'end' }),
+    });
+    expect(r.status).toBe(201);
+    expect(r.body.blocks).toHaveLength(3);
+    expect(r.body.chars).toBeGreaterThan(0);
+
+    const scene = (await j(`/api/scenes/${sceneId}`, { headers: auth() })).body;
+    const notes = scene.blocks.filter((b: any) => b.role === 'note' && b.kind === 'prose');
+    expect(notes).toHaveLength(3);
+    expect(notes.map((b: any) => b.text)).toEqual(['第一段：雨夜回乡。', '第二段：推门进屋。', '第三段：灯灭了。']);
+    expect(notes.map((b: any) => b.idx)).toEqual([...notes.map((b: any) => b.idx)].sort((a: number, b: number) => a - b));
+  });
+
+  it('pos=start 时注入块排到最前，原有块 idx 后移', async () => {
+    const id = await importTxt('开头.txt', '序章从十年前开始。');
+    const before = (await j(`/api/scenes/${sceneId}`, { headers: auth() })).body.blocks;
+    const firstIdx = Math.min(...before.map((b: any) => b.idx));
+    const r = await j(`/api/references/${id}/inject`, {
+      method: 'POST',
+      headers: auth(),
+      body: JSON.stringify({ sceneId, pos: 'start' }),
+    });
+    expect(r.status).toBe(201);
+    const after = (await j(`/api/scenes/${sceneId}`, { headers: auth() })).body.blocks;
+    const injected = after.filter((b: any) => b.id === r.body.blocks[0].id);
+    expect(injected).toHaveLength(1);
+    expect(injected[0].idx).toBe(0);
+    // 原来的第一块被顶到了后面
+    expect(after.find((b: any) => b.id === before[0].id).idx).toBeGreaterThan(firstIdx);
+  });
+
+  it('注入的正文进入管线的上文段，模型能接着写', async () => {
+    const pipe = await j(`/api/scenes/${sceneId}/turn`, {
+      method: 'POST',
+      headers: auth(),
+      body: JSON.stringify({ brief: '接着写', projectId }),
+    });
+    expect(pipe.status).toBe(200);
+    const pv = await j(`/api/pipeline?projectId=${projectId}&sceneId=${sceneId}&turnId=${pipe.body.turn.id}`, {
+      headers: auth(),
+    });
+    expect(pv.status).toBe(200);
+    // 最后注入的那段在正文末尾，会成为 previousText
+    expect(pv.body.user).toContain('序章从十年前开始。');
+  });
+
+  it('上锁作品不带令牌注入被 423 挡回', async () => {
+    const id = await importTxt('锁测试.txt', '不该漏出去的正文。');
+    const r = await j(`/api/references/${id}/inject`, {
+      method: 'POST',
+      body: JSON.stringify({ sceneId, pos: 'end' }),
+    });
+    expect(r.status).toBe(423);
+  });
+
+  it('只能删注入块：note 块删得掉，AI 块被挡回', async () => {
+    const id = await importTxt('可删.txt', '这段话要被移出正文。');
+    const inj = await j(`/api/references/${id}/inject`, {
+      method: 'POST',
+      headers: auth(),
+      body: JSON.stringify({ sceneId, pos: 'end' }),
+    });
+    const noteId = inj.body.blocks[0].id;
+    const del = await j(`/api/blocks/${noteId}`, { method: 'DELETE', headers: auth() });
+    expect(del.status).toBe(200);
+    const scene = (await j(`/api/scenes/${sceneId}`, { headers: auth() })).body;
+    expect(scene.blocks.some((b: any) => b.id === noteId)).toBe(false);
+
+    // 造一个非 note 块，尝试从这条路由删——应被挡
+    const made = await j(`/api/turns/${scene.turns[0].id}/accept`, { method: 'POST', headers: auth() });
+    void made;
+    const aiBlock = scene.blocks.find((b: any) => b.role !== 'note' && b.kind === 'prose');
+    if (aiBlock) {
+      const bad = await j(`/api/blocks/${aiBlock.id}`, { method: 'DELETE', headers: auth() });
+      expect(bad.status).toBe(403);
+    }
+  });
+
+  it('跨作品的场景被 400 挡回', async () => {
+    const id = await importTxt('跨书.txt', '不属于这本书。');
+    const other = (await j('/api/projects', { method: 'POST', body: JSON.stringify({ title: '另一本' }) })).body;
+    const r = await j(`/api/references/${id}/inject`, {
+      method: 'POST',
+      headers: auth(),
+      body: JSON.stringify({ sceneId: other.scene.id, pos: 'end' }),
+    });
+    expect(r.status).toBe(400);
+  });
+});

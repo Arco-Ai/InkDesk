@@ -307,6 +307,12 @@ export const api = {
       headers: unlockHeaders(projectId),
     }),
   deleteReference: (id: string) => req<{ ok: boolean }>(`/api/references/${id}`, { method: 'DELETE' }),
+  /** 把资料切段写进场景正文，pos: start | end | after:<blockId> */
+  injectReference: (id: string, body: { sceneId: string; pos: string }) =>
+    req<{ blocks: Block[]; chars: number }>(`/api/references/${id}/inject`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   /* -------------------------------- 记忆 -------------------------------- */
   memory: (projectId: string, sceneId?: string | null) =>
@@ -644,6 +650,8 @@ export const api = {
     req(`/api/turns/${turnId}/discard`, { method: 'POST', body: JSON.stringify({ retracted }) }),
   editBlock: (blockId: string, text: string) =>
     req(`/api/blocks/${blockId}`, { method: 'PATCH', body: JSON.stringify({ text }) }),
+  /** 只删 role='note' 的注入块，AI 正文服务端会挡回 */
+  deleteBlock: (blockId: string) => req<{ ok: boolean }>(`/api/blocks/${blockId}`, { method: 'DELETE' }),
   versions: (sceneId: string) => req<{ versions: { id: string; reason: string; createdAt: number; count: number }[] }>(`/api/scenes/${sceneId}/versions`),
   restore: (versionId: string) => req(`/api/versions/${versionId}/restore`, { method: 'POST' }),
   stats: (projectId: string) => req<{ stats: { chapters: number; scenes: number; chars: number; longestNarration: number } }>(`/api/projects/${projectId}/stats`),

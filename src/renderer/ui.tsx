@@ -124,6 +124,7 @@ export function LeftRail(props: {
   onImportReference: () => void;
   onOpenReference: (id: string) => void;
   onDeleteReference: (id: string) => void;
+  onInjectReference: (id: string) => void;
 }) {
   const { tree, currentSceneId } = props;
   const refKindLabel: Record<ReferenceMeta['kind'], string> = {
@@ -168,6 +169,16 @@ export function LeftRail(props: {
             <span className="ref-kind">{refKindLabel[r.kind]}</span>
             {r.name}
           </span>
+          <button
+            className="ref-inject"
+            title="注入正文，作为上文接着写"
+            onClick={(e) => {
+              e.stopPropagation();
+              props.onInjectReference(r.id);
+            }}
+          >
+            ↳ 正文
+          </button>
           <button
             className="ref-del"
             title="删除这份资料"
@@ -283,6 +294,38 @@ export function BubbleCard(props: {
             {(turn.cost ?? 0).toFixed(4)}
           </span>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/** 从资料注入的上文：不是任何一轮生成的，单独成卡，按 idx 排在正文里 */
+export function InjectedProse(props: {
+  block: Block;
+  onEdit: (id: string) => void;
+  onDelete: (id: string) => void;
+}) {
+  return (
+    <div className="turn accepted injected-prose">
+      <div className="turn-head">
+        <span>资料上文</span>
+        <span>·</span>
+        <span>注入的正文，模型会接着它写</span>
+      </div>
+      <div className="turn-body prose">
+        {paragraphs(props.block.text).map((p, i) => (
+          <p key={i} onDoubleClick={() => props.onEdit(props.block.id)}>
+            {p}
+          </p>
+        ))}
+      </div>
+      <div className="turn-actions">
+        <button className="ghost" onClick={() => props.onEdit(props.block.id)}>
+          改这一段
+        </button>
+        <button className="ghost" onClick={() => props.onDelete(props.block.id)}>
+          移出正文
+        </button>
       </div>
     </div>
   );

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Project, ProjectCard, Strength, Turn, Beat } from '../shared/types.js';
+import type { Project, ProjectCard, Strength, Turn, Beat, Block } from '../shared/types.js';
 import type { ReferenceMeta } from './api.js';
 import type { SettingSpec } from '../shared/settings.js';
 import type { TurnEvent } from '../shared/events.js';
 import { api, setActiveProject, streamGenerate, type MemoryPayload, type PipelinePayload, type ScenePayload, type SettingsPayload, type SnapshotMeta, type TreeChapter } from './api.js';
-import { BubbleCard, Composer, LeftRail, PageFooter, RightPanel, SelectionGrab, StreamingCard, TopBar } from './ui.js';
+import { BubbleCard, Composer, InjectedProse, LeftRail, PageFooter, RightPanel, SelectionGrab, StreamingCard, TopBar } from './ui.js';
 import { HomePage } from './home.js';
 import { PromptDialog, type PromptSpec } from './dialogs.js';
 import { SettingsDialog } from './settings.js';
@@ -207,6 +207,18 @@ export function App() {
   >(null);
   /** 从首页示例卡进来时，把示例概要预填进输入框 */
   const [seed, setSeed] = useState('');
+
+  /**
+   * 资料注入正文的对话框：选一份资料 → 选落点（最前 / 最后 / 某一块之后）。
+   * 用独立状态而不是通用 dialog，因为这里要同时挑场景位置和预览全文。
+   */
+  const [injectState, setInjectState] = useState<{
+    docId: string;
+    name: string;
+    preview: string;
+    pos: string;
+    busy: boolean;
+  } | null>(null);
 
   /** 撞到锁的那本书：非空就弹口令框（书架与写作台共用这一处） */
   const [unlockId, setUnlockId] = useState<string | null>(null);
@@ -1224,7 +1236,27 @@ export function App() {
       .filter((x) => x.prose.length > 0 || !x.turn.accepted);
   }, [scene]);
 
-  const pageItems = useMemo(() => items.slice((page - 1) * pageSize, page * pageSize), [items, page, pageSize]);
+  /**
+   * 正文流：轮次气泡与「资料注入块」按各自在场景里的 idx 混排。
+   * 注入块 role='note'，不属于任何一轮；把它并进同一条流，落点选"最前/某块之后"
+   * 才能在界面上真的显示出那个位置，而不是全被钉在末尾。
+   * turn 项的位置取它第一块 prose 的 idx（空轮排到最后，跟旧行为一致）。
+   */
+  type FeedTurn = { kind: 'turn'; idx: number; turn: Turn & { beats: Beat[] }; prose: Block[]; brief: string };
+  type FeedInject = { kind: 'inject'; idx: number; block: Block };
+  const feed = useMemo<(FeedTurn | FeedInject)[]>(() => {
+    const turns: FeedTurn[] = items.map((it) => ({
+      kind: 'turn',
+      idx: it.prose[0]?.idx ?? Number.MAX_SAFE_INTEGER,
+      ...it,
+    }));
+    const injects: FeedInject[] = (scene?.blocks ?? [])
+      .filter((b) => b.kind === 'prose' && b.role === 'note' && !b.retracted)
+      .map((b) => ({ kind: 'inject', idx: b.idx, block: b }));
+    return [...turns, ...injects].sort((a, b) => a.idx - b.idx);
+  }, [items, scene]);
+
+  const pageItems = useMemo(() => feed.slice((page - 1) * pageSize, page * pageSize), [feed, page, pageSize]);
 
   /**
    * 不属于任何一轮的正文块：只有「恢复快照」会造出这种东西。
@@ -1233,10 +1265,13 @@ export function App() {
   const orphanProse = useMemo(() => {
     if (!scene) return [];
     const ids = new Set(scene.turns.map((t) => t.id));
-    return scene.blocks.filter((b) => b.kind === 'prose' && !b.retracted && !ids.has(b.turnId ?? ''));
+    // 注入块（role='note'）已经并进 feed 按落点显示了，不再这儿重复钉一份
+    return scene.blocks.filter(
+      (b) => b.kind === 'prose' && b.role !== 'note' && !b.retracted && !ids.has(b.turnId ?? ''),
+    );
   }, [scene]);
 
-  const lastPage = Math.max(1, Math.ceil(items.length / pageSize));
+  const lastPage = Math.max(1, Math.ceil(feed.length / pageSize));
 
   /** MOD 作用域的下拉项：章与场都从当前树里取 */
   const scopeChapters = useMemo(
@@ -1472,6 +1507,46 @@ export function App() {
       notify('资料已删除');
     } catch (e) {
       notify(`删除失败：${(e as Error).message}`);
+    }
+  };
+
+  /** 打开注入对话框：把全文读出来做预览，落点默认"正文最后" */
+  const openInjector = async (id: string) => {
+    if (!sceneId) {
+      notify('先打开一个场景，再注入资料');
+      return;
+    }
+    try {
+      const r = await api.reference(id);
+      setInjectState({ docId: id, name: r.doc.name, preview: r.doc.text, pos: 'end', busy: false });
+    } catch (e) {
+      notify(`读取资料失败：${(e as Error).message}`);
+    }
+  };
+
+  /** 确认注入：pos 是 start / end / after:<blockId>，注入后整场重读 */
+  const confirmInject = async () => {
+    if (!injectState || !sceneId) return;
+    setInjectState({ ...injectState, busy: true });
+    try {
+      const r = await api.injectReference(injectState.docId, { sceneId, pos: injectState.pos });
+      await loadScene(sceneId);
+      setInjectState(null);
+      notify(`《${injectState.name}》已写成 ${r.blocks.length} 段正文，共 ${r.chars} 字`);
+    } catch (e) {
+      setInjectState({ ...injectState, busy: false });
+      notify(`注入失败：${(e as Error).message}`);
+    }
+  };
+
+  /** 把注入块移出正文：只删 role='note' 的块，AI 正文服务端会挡回 */
+  const removeInjected = async (blockId: string) => {
+    try {
+      await api.deleteBlock(blockId);
+      if (sceneId) await loadScene(sceneId);
+      notify('已移出正文');
+    } catch (e) {
+      notify(`移出失败：${(e as Error).message}`);
     }
   };
 
@@ -1768,15 +1843,21 @@ export function App() {
           onImportReference={() => refFileRef.current?.click()}
           onOpenReference={(id) => void openReference(id)}
           onDeleteReference={(id) => void removeReference(id)}
+          onInjectReference={(id) => void openInjector(id)}
         />
 
         <main className="canvas">
           <div className="canvas-inner">
             {view === 'bubble' ? (
               <>
-                {page > 1 && items[(page - 1) * pageSize - 1] && (
+                {page > 1 && feed[(page - 1) * pageSize - 1] && (
                   <div className="seam">
-                    承接上一页：{items[(page - 1) * pageSize - 1].prose[0]?.text.slice(-120) ?? ''}
+                    承接上一页：
+                    {(() => {
+                      const prev = feed[(page - 1) * pageSize - 1];
+                      const t = prev?.kind === 'turn' ? prev.prose[0]?.text : prev?.kind === 'inject' ? prev.block.text : '';
+                      return t?.slice(-120) ?? '';
+                    })()}
                   </div>
                 )}
                 {pageItems.length === 0 && orphanProse.length === 0 && !stream && (
@@ -1786,19 +1867,28 @@ export function App() {
                     在下面写一句概要：他推门进去，问起那把剑。师父不答。
                   </div>
                 )}
-                {pageItems.map((it) => (
-                  <BubbleCard
-                    key={it.turn.id}
-                    turn={it.turn}
-                    prose={it.prose}
-                    brief={it.brief}
-                    speaker={speaker}
-                    onAccept={() => void accept(it.turn.id)}
-                    onDiscard={() => void discard(it.turn.id)}
-                    onRegenerate={() => void run(it.turn.id)}
-                    onEditProse={(id) => void editProse(id)}
-                  />
-                ))}
+                {pageItems.map((it) =>
+                  it.kind === 'inject' ? (
+                    <InjectedProse
+                      key={it.block.id}
+                      block={it.block}
+                      onEdit={(id) => void editProse(id)}
+                      onDelete={(id) => void removeInjected(id)}
+                    />
+                  ) : (
+                    <BubbleCard
+                      key={it.turn.id}
+                      turn={it.turn}
+                      prose={it.prose}
+                      brief={it.brief}
+                      speaker={speaker}
+                      onAccept={() => void accept(it.turn.id)}
+                      onDiscard={() => void discard(it.turn.id)}
+                      onRegenerate={() => void run(it.turn.id)}
+                      onEditProse={(id) => void editProse(id)}
+                    />
+                  ),
+                )}
                 {page === lastPage && orphanProse.length > 0 && (
                   <RestoredProse blocks={orphanProse} onEdit={(id) => void editProse(id)} />
                 )}
@@ -1999,6 +2089,46 @@ export function App() {
             <div className="dialog-actions">
               <button className="ghost" onClick={() => setRefDoc(null)}>
                 关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 资料注入正文：选落点，确认后写成一段段可编辑的正文 */}
+      {injectState && (
+        <div className="mask" onMouseDown={(e) => e.target === e.currentTarget && !injectState.busy && setInjectState(null)}>
+          <div className="dialog inject-view" role="dialog" aria-modal="true">
+            <div className="dialog-title">注入正文 · {injectState.name}</div>
+            <div className="inject-preview">
+              <div className="inject-label">这份资料的开头</div>
+              <pre className="ref-view-body">{injectState.preview.slice(0, 600)}</pre>
+            </div>
+            <label className="inject-field">
+              <span>插到哪里</span>
+              <select
+                value={injectState.pos}
+                disabled={injectState.busy}
+                onChange={(e) => setInjectState({ ...injectState, pos: e.target.value })}
+              >
+                <option value="end">正文最后（接着它继续写）</option>
+                <option value="start">正文最前面</option>
+                {(scene?.blocks ?? [])
+                  .filter((b) => b.kind === 'prose' && !b.retracted)
+                  .map((b) => (
+                    <option key={b.id} value={`after:${b.id}`}>
+                      在这一段之后：{b.text.slice(0, 18).replace(/\s+/g, ' ')}…
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <p className="inject-hint">注入后是普通正文：能直接改、能移出，模型会把它当已经写好的上文。</p>
+            <div className="dialog-actions">
+              <button className="ghost" disabled={injectState.busy} onClick={() => setInjectState(null)}>
+                取消
+              </button>
+              <button className="primary" disabled={injectState.busy} onClick={() => void confirmInject()}>
+                {injectState.busy ? '注入中…' : '注入正文'}
               </button>
             </div>
           </div>

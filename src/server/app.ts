@@ -547,6 +547,49 @@ export function startApp(opts: AppOptions): Promise<App> {
     sendJson(res, 200, { ok: true });
   });
 
+  /**
+   * 把资料注入正文，当"已经写好的上文"用。
+   *
+   * 落点由用户挑（最前 / 最后 / 某块之后）；资料按空行切成几段就插几块，
+   * 每块 role='note'——不冒充 AI 写的，也不进要点落地判定，
+   * 但 kind='prose' 让它进 buildContext 的上文链，模型会接着它往下写。
+   * 资料正文与场景正文同级受锁保护，两条 id 都要过锁。
+   */
+  route('POST', /^\/api\/references\/([^/]+)\/inject$/, async (m, req, res) => {
+    const doc = repo.getReference(db, m[1]);
+    if (!doc) throw new HttpError(404, '资料不存在');
+    assertUnlocked(doc.projectId, req);
+    const body = await jsonBody(req);
+    const sceneId = String(body.sceneId ?? '');
+    const scene = repo.getScene(db, sceneId);
+    if (!scene) throw new HttpError(404, '场景不存在');
+    if (repo.projectIdOfScene(db, sceneId) !== doc.projectId)
+      throw new HttpError(400, '资料与目标场景不属于同一本作品');
+
+    // 空行切段；整份没空行就按单换行切，再不行整份算一段
+    let paragraphs = doc.text.split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean);
+    if (paragraphs.length <= 1) {
+      paragraphs = doc.text.split(/\n/).map((s) => s.trim()).filter(Boolean);
+    }
+    if (!paragraphs.length) paragraphs = [doc.text.trim()].filter(Boolean);
+    if (!paragraphs.length) throw new HttpError(400, '这份资料是空的，没有可注入的内容');
+
+    // 单块不超 20000 字：一段超长正文会撑爆界面与 prompt，明确挡回比默默截断好
+    const MAX = 20000;
+    const over = paragraphs.findIndex((p) => [...p].length > MAX);
+    if (over >= 0) throw new HttpError(400, `第 ${over + 1} 段超过 ${MAX} 字，请先拆分资料`);
+
+    const validPos = body.pos === 'start' || body.pos === 'end' || (typeof body.pos === 'string' && body.pos.startsWith('after:'));
+    const pos = validPos ? String(body.pos) : 'end';
+    const blocks = repo.insertBlocksAt(
+      db,
+      sceneId,
+      paragraphs.map((text) => ({ role: 'note' as const, kind: 'prose' as const, text })),
+      pos,
+    );
+    sendJson(res, 201, { blocks, chars: paragraphs.reduce((n, p) => n + [...p].length, 0) });
+  });
+
   /* ------------------------------ 存档（M3） ------------------------------ */
 
   route('GET', /^\/api\/projects\/([^/]+)\/snapshots$/, (m, req, res) => {
@@ -1656,6 +1699,21 @@ export function startApp(opts: AppOptions): Promise<App> {
   route('PATCH', /^\/api\/blocks\/([^/]+)$/, async (m, req, res) => {
     const body = await jsonBody(req);
     if (typeof body.text === 'string') repo.updateBlockText(db, m[1], body.text);
+    sendJson(res, 200, { ok: true });
+  });
+
+  /**
+   * 删除注入的资料块：只认 role='note' 的块，AI 写出来的正文一个都不许从这里漏走。
+   * 删完不重排 idx——idx 有空洞不影响 ORDER BY，也不影响 seamTail 取最后一段。
+   */
+  route('DELETE', /^\/api\/blocks\/([^/]+)$/, (m, req, res) => {
+    const block = repo.getBlock(db, m[1]);
+    if (!block) throw new HttpError(404, '正文块不存在');
+    if (block.role !== 'note') throw new HttpError(403, '只能删除注入的资料块');
+    const projectId = repo.projectIdOfScene(db, block.sceneId);
+    if (!projectId) throw new HttpError(404, '场景不存在');
+    assertUnlocked(projectId, req);
+    repo.deleteBlock(db, block.id);
     sendJson(res, 200, { ok: true });
   });
 

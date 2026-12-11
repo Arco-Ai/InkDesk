@@ -5947,3 +5947,70 @@ input[type='radio'] {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* ------------------------------ 资料注入正文 ------------------------------ */
+.rail .ref-inject {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  padding: 0 3px;
+  cursor: pointer;
+  opacity: 0;
+}
+.rail .ref-item:hover .ref-inject {
+  opacity: 1;
+}
+.rail .ref-inject:hover {
+  text-decoration: underline;
+}
+
+/* 注入块在正文流里单独成卡，一眼能认出它不是模型写的 */
+.turn.injected-prose {
+  border-style: dashed;
+}
+.turn.injected-prose .turn-head {
+  color: var(--accent);
+}
+
+/* 注入对话框 */
+.inject-view {
+  width: min(620px, 92vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+.inject-preview {
+  margin: 10px 0 14px;
+}
+.inject-label,
+.inject-hint {
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.inject-preview .ref-view-body {
+  max-height: 200px;
+  margin-top: 6px;
+}
+.inject-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.inject-field select {
+  padding: 7px 8px;
+  border: var(--edge) solid var(--frame);
+  border-radius: 5px;
+  background: var(--paper-2);
+  color: var(--frame);
+  font: inherit;
+  font-weight: 400;
+  max-width: 100%;
+}
+.inject-hint {
+  margin: 12px 0 0;
+  line-height: 1.6;
+}
